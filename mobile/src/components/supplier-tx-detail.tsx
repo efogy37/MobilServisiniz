@@ -6,19 +6,30 @@ import { formatCurrency, formatDate, formatDateTime, formatTime, toTurkeyDateKey
 import type { SupplierTransaction } from '@/lib/api'
 import { colors } from '@/lib/theme'
 import { cardShadow } from '@/components/vehicle-card'
+import { t } from '@/i18n'
 
-export const SUPPLIER_TX_LABELS: Record<string, string> = {
-  alis: 'Alış (borç)',
-  odeme: 'Tedarikçiye ödeme',
-  iade: 'İade',
-  iskonto: 'İskonto',
+const SUPPLIER_TX_KEYS: Record<string, string> = {
+  alis: 'supplierTx.typeAlis',
+  odeme: 'supplierTx.typeOdeme',
+  iade: 'supplierTx.typeIade',
+  iskonto: 'supplierTx.typeIskonto',
 }
 
-export const SUPPLIER_METHOD_LABELS: Record<string, string> = {
-  nakit: 'Nakit',
-  kart: 'Kart',
-  havale: 'Havale',
-  diger: 'Diğer',
+const SUPPLIER_METHOD_KEYS: Record<string, string> = {
+  nakit: 'supplierTx.methodNakit',
+  kart: 'supplierTx.methodKart',
+  havale: 'supplierTx.methodHavale',
+  diger: 'supplierTx.methodDiger',
+}
+
+export function supplierTxLabel(type: string): string {
+  const key = SUPPLIER_TX_KEYS[type]
+  return key ? t(key) : type
+}
+
+export function supplierMethodLabel(method: string): string {
+  const key = SUPPLIER_METHOD_KEYS[method]
+  return key ? t(key) : method
 }
 
 export function isSupplierCredit(type: string) {
@@ -160,9 +171,11 @@ export function SupplierTxGroupedList({
               {g.label}
             </Text>
             <Text className="text-xs font-semibold text-muted-foreground">
-              {g.items.length} hareket
+              {t('supplierTx.groupMovements', { n: g.items.length })}
               {g.netDebt !== 0
-                ? ` · net ${g.netDebt > 0 ? '+' : ''}${formatCurrency(g.netDebt)}`
+                ? t('supplierTx.groupNet', {
+                    signed: `${g.netDebt > 0 ? '+' : ''}${formatCurrency(g.netDebt)}`,
+                  })
                 : ''}
             </Text>
           </View>
@@ -218,8 +231,8 @@ function SingleTxRow({
     >
       <View className="min-w-0 flex-1">
         <Text className="text-sm font-bold text-foreground">
-          {SUPPLIER_TX_LABELS[tx.type] ?? tx.type}
-          {tx.method ? ` · ${SUPPLIER_METHOD_LABELS[tx.method] ?? tx.method}` : ''}
+          {supplierTxLabel(tx.type)}
+          {tx.method ? ` · ${supplierMethodLabel(tx.method)}` : ''}
         </Text>
         {sub ? (
           <Text className="mt-0.5 text-xs text-muted-foreground" numberOfLines={2}>
@@ -340,7 +353,7 @@ function PlateGroupRow({
               {vehicle ? ` · ${vehicle}` : ''}
             </Text>
             <Text className="mt-0.5 text-xs text-muted-foreground">
-              {items.length} kalem · kalemler için dokun
+              {t('supplierTx.plateItemsHint', { n: items.length })}
             </Text>
           </View>
         </View>
@@ -364,14 +377,14 @@ function PlateGroupRow({
       </Pressable>
       {expanded ? (
         <View className="ml-3 flex flex-col gap-1.5 border-l-2 border-border pl-3">
-          {items.map((t) => {
-            const itemCredit = isSupplierCredit(t.type)
-            const qty = t.partQuantity && t.partQuantity > 1 ? `${t.partQuantity}× ` : ''
-            const label = t.partName || SUPPLIER_TX_LABELS[t.type] || t.type
+          {items.map((item) => {
+            const itemCredit = isSupplierCredit(item.type)
+            const qty = item.partQuantity && item.partQuantity > 1 ? `${item.partQuantity}× ` : ''
+            const label = item.partName || supplierTxLabel(item.type)
             return (
               <Pressable
-                key={t.id}
-                onPress={() => onPress(t)}
+                key={item.id}
+                onPress={() => onPress(item)}
                 className="flex-row items-center justify-between rounded-xl bg-background px-3 py-2.5 active:opacity-90"
               >
                 <View className="min-w-0 flex-1">
@@ -380,7 +393,7 @@ function PlateGroupRow({
                     {label}
                   </Text>
                   <Text className="mt-0.5 text-[11px] text-muted-foreground">
-                    {formatTime(t.createdAt)}
+                    {formatTime(item.createdAt)}
                   </Text>
                 </View>
                 <Text
@@ -391,7 +404,7 @@ function PlateGroupRow({
                   }
                 >
                   {itemCredit ? '-' : '+'}
-                  {formatCurrency(t.amount)}
+                  {formatCurrency(item.amount)}
                 </Text>
               </Pressable>
             )
@@ -426,14 +439,14 @@ export function SupplierTxDetailSheet({
 }) {
   const credit = tx ? isSupplierCredit(tx.type) : false
   const editable = tx ? tx.type === 'odeme' || tx.type === 'iskonto' : false
-  const title = tx ? SUPPLIER_TX_LABELS[tx.type] ?? tx.type : ''
+  const title = tx ? supplierTxLabel(tx.type) : ''
   const description = tx ? formatSupplierDescription(tx.description) : undefined
 
   return (
     <AppSheet
       visible={!!tx}
       onClose={onClose}
-      title="Hareket detayı"
+      title={t('supplierTx.detailTitle')}
       subtitle={supplierName || title || undefined}
     >
       {!tx ? null : (
@@ -452,27 +465,24 @@ export function SupplierTxDetailSheet({
         </Text>
       </View>
 
-      <DetailRow label="Tarih" value={formatDateTime(tx.createdAt)} />
+      <DetailRow label={t('supplierTx.date')} value={formatDateTime(tx.createdAt)} />
       {tx.method ? (
-        <DetailRow
-          label="Yöntem"
-          value={SUPPLIER_METHOD_LABELS[tx.method] ?? tx.method}
-        />
+        <DetailRow label={t('supplierTx.method')} value={supplierMethodLabel(tx.method)} />
       ) : null}
       {tx.plate ? (
         <DetailRow
-          label="Plaka"
+          label={t('supplierTx.plate')}
           value={vehicleLabel(tx) ? `${tx.plate} · ${vehicleLabel(tx)}` : tx.plate}
         />
       ) : null}
-      {tx.partName ? <DetailRow label="Parça" value={tx.partName} /> : null}
+      {tx.partName ? <DetailRow label={t('supplierTx.part')} value={tx.partName} /> : null}
       {tx.partQuantity != null && tx.partQuantity > 0 ? (
-        <DetailRow label="Adet" value={String(tx.partQuantity)} />
+        <DetailRow label={t('supplierTx.qty')} value={String(tx.partQuantity)} />
       ) : null}
       {tx.purchasePrice != null && tx.purchasePrice > 0 ? (
-        <DetailRow label="Birim alış" value={formatCurrency(tx.purchasePrice)} />
+        <DetailRow label={t('supplierTx.unitPurchase')} value={formatCurrency(tx.purchasePrice)} />
       ) : null}
-      {description ? <DetailRow label="Açıklama" value={description} /> : null}
+      {description ? <DetailRow label={t('supplierTx.description')} value={description} /> : null}
 
       {editable && (onEdit || onDelete) ? (
         <View className="mt-4 flex-row gap-2">
@@ -481,7 +491,7 @@ export function SupplierTxDetailSheet({
               onPress={() => onEdit(tx)}
               className="h-12 flex-1 items-center justify-center rounded-xl bg-primary active:opacity-90"
             >
-              <Text className="text-sm font-extrabold text-primary-foreground">Düzenle</Text>
+              <Text className="text-sm font-extrabold text-primary-foreground">{t('common.edit')}</Text>
             </Pressable>
           ) : null}
           {onDelete ? (
@@ -490,14 +500,14 @@ export function SupplierTxDetailSheet({
               className="h-12 flex-1 items-center justify-center rounded-xl bg-destructive/15 active:opacity-90"
             >
               <Text className="text-sm font-extrabold" style={{ color: colors.destructive }}>
-                Sil
+                {t('common.delete')}
               </Text>
             </Pressable>
           ) : null}
         </View>
       ) : null}
 
-      <SheetCancelButton onPress={onClose} label="Kapat" />
+      <SheetCancelButton onPress={onClose} label={t('common.close')} />
       </>
       )}
     </AppSheet>

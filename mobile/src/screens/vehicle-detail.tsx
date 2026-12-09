@@ -52,7 +52,6 @@ import {
 import { cn } from '@/lib/utils'
 import {
   STATUS_LABELS,
-  COMPLAINT_CATEGORY_LABELS,
   COMPLAINT_CATEGORY_ORDER,
   type Complaint,
   type ComplaintCategory,
@@ -63,7 +62,12 @@ import {
   type Vehicle,
 } from '@/lib/types'
 import { TextField, TextArea, SelectField } from '@/components/form-field'
-import { ArrivalDateField, turkeyTodayIso } from '@/components/arrival-date-field'
+import {
+  ArrivalDateField,
+  arrivalFromApi,
+  openedAtIfChanged,
+  turkeyNowIso,
+} from '@/components/arrival-date-field'
 import { AppSheet, SheetActionList, SheetCancelButton } from '@/components/app-modal'
 import { KeyboardAwareScrollView } from '@/components/keyboard-aware-scroll'
 import { formatCurrency, formatDate, formatDateTime, formatTime } from '@/lib/format'
@@ -106,8 +110,8 @@ import {
 import {
   SERVICE_CATEGORY_LABELS,
   serviceCatalog as defaultCatalog,
-  type ServiceCatalogCategory,
   type ServiceCatalogItem,
+  type ServiceCategory,
 } from '@/lib/service-catalog'
 import { scanRuhsat } from '@/lib/ai-scan'
 import { MatchBadge, PdfCodeFields, StockMatchSheet } from '@/components/stock-match-sheet'
@@ -118,24 +122,39 @@ import {
   type StockMatchDecision,
   type StockMatchState,
 } from '@/lib/stock-match'
+import {
+  complaintCategoryLabel,
+  fuelOptionLabel,
+  htmlLang,
+  numberLocale,
+  payMethodLabel,
+  roleLabel,
+  statusLabel,
+  statusShortLabel,
+  t,
+} from '@/i18n'
 
 const ASSIGNABLE_ROLES = ['admin', 'usta']
 
-const STATUS_STEPS: { key: JobStatus; short: string }[] = [
-  { key: 'bekliyor', short: 'Bekliyor' },
-  { key: 'islemde', short: 'İşlemde' },
-  { key: 'tamamlandi', short: 'Servis' },
-  { key: 'odeme_tamamlandi', short: 'Ödeme' },
-  { key: 'teslim_edildi', short: 'Teslim' },
+const STATUS_STEP_KEYS: JobStatus[] = [
+  'bekliyor',
+  'islemde',
+  'tamamlandi',
+  'odeme_tamamlandi',
+  'teslim_edildi',
 ]
 
+function statusSteps(): { key: JobStatus; short: string }[] {
+  return STATUS_STEP_KEYS.map((key) => ({ key, short: statusShortLabel(key) }))
+}
+
 function statusStepIndex(status: JobStatus): number {
-  const i = STATUS_STEPS.findIndex((s) => s.key === status)
+  const i = STATUS_STEP_KEYS.indexOf(status)
   return i >= 0 ? i : 0
 }
 
 function showError(e: unknown) {
-  Alert.alert('Hata', e instanceof Error ? e.message : 'İşlem başarısız.')
+  Alert.alert(t('alerts.errorTitle'), e instanceof Error ? e.message : t('alerts.operationFailed'))
 }
 
 /** Kayıt sonrası fotoğraf yükler; hata olursa kullanıcıya gösterir. */
@@ -147,7 +166,7 @@ async function attachPhotoAfterSave(
 ): Promise<boolean> {
   if (!photoUri) return true
   if (!workOrderId) {
-    Alert.alert('Fotoğraf yüklenemedi', 'İş emri bulunamadı. Kaydı yenileyip tekrar deneyin.')
+    Alert.alert(t('alerts.photoUploadFailed'), t('alerts.workOrderMissingRefresh'))
     return false
   }
   try {
@@ -161,8 +180,8 @@ async function attachPhotoAfterSave(
     return true
   } catch (e) {
     Alert.alert(
-      'Fotoğraf yüklenemedi',
-      e instanceof Error ? e.message : 'Kayıt eklendi ancak fotoğraf sunucuya gönderilemedi.',
+      t('alerts.photoUploadFailed'),
+      e instanceof Error ? e.message : t('vehicleDetail.photoAddedUploadFail'),
     )
     return false
   }
@@ -194,35 +213,57 @@ function resolveTotals(vehicle: Vehicle) {
   return { activeProducts, laborTotal, partsTotal, subtotal, discount, grandTotal }
 }
 
+function formatKmLabel(km: string): string {
+  const digits = km.replace(/\D/g, '')
+  if (!digits) return ''
+  const n = Number(digits)
+  if (!Number.isFinite(n)) return `${km.trim()} km`
+  return `${n.toLocaleString(numberLocale)} km`
+}
+
 function buildSummaryText(vehicle: Vehicle, shopName?: string | null): string {
   const { activeProducts, laborTotal, partsTotal, subtotal, discount, grandTotal } =
     resolveTotals(vehicle)
   const shop = shopName?.trim()
+  const kmLabel = formatKmLabel(vehicle.km)
+  const upperLocale = numberLocale.startsWith('de') ? 'de-DE' : 'tr-TR'
 
   const lines: string[] = []
-  if (shop) lines.push(shop.toLocaleUpperCase('tr-TR'), '')
+  if (shop) lines.push(shop.toLocaleUpperCase(upperLocale), '')
   lines.push(
+    t('pdf.formTitle'),
     `${vehicle.plate} — ${vehicle.brand} ${vehicle.model}`,
-    `Müşteri: ${vehicle.customer.name}`,
-    `Durum: ${STATUS_LABELS[vehicle.status]}`,
+    `${t('pdf.customer')}: ${vehicle.customer.name}`,
+    `${t('pdf.serviceDate')}: ${vehicle.createdAt ? formatDateTime(vehicle.createdAt) : '—'}`,
   )
+  if (kmLabel) lines.push(`${t('pdf.arrivalKm')}: ${kmLabel}`)
+  lines.push(`${t('pdf.status')}: ${statusLabel(vehicle.status)}`)
 
   if (vehicle.services.length > 0) {
-    lines.push('', 'İşlemler:')
+    lines.push('', `${t('pdf.services')}:`)
     vehicle.services.forEach((s) => lines.push(`- ${s.title}: ${formatCurrency(s.price)}`))
   }
   if (activeProducts.length > 0) {
-    lines.push('', 'Ürün / Parça:')
+    lines.push('', `${t('pdf.parts')}:`)
     activeProducts.forEach((p) =>
-      lines.push(`- ${p.name} (${p.quantity} adet): ${formatCurrency(p.price * p.quantity)}`),
+      lines.push(
+        `- ${p.name} (${t('pdf.qty', { n: p.quantity })}): ${formatCurrency(p.price * p.quantity)}`,
+      ),
     )
   }
 
-  lines.push('', `İşçilik: ${formatCurrency(laborTotal)}`, `Malzeme: ${formatCurrency(partsTotal)}`)
+  lines.push(
+    '',
+    `${t('pdf.labor')}: ${formatCurrency(laborTotal)}`,
+    `${t('pdf.materials')}: ${formatCurrency(partsTotal)}`,
+  )
   if (discount > 0) {
-    lines.push(`Ara toplam: ${formatCurrency(subtotal)}`, `İskonto: -${formatCurrency(discount)}`)
+    lines.push(
+      `${t('pdf.subtotal')}: ${formatCurrency(subtotal)}`,
+      `${t('pdf.discount')}: -${formatCurrency(discount)}`,
+    )
   }
-  lines.push(`Toplam: ${formatCurrency(grandTotal)}`)
+  lines.push(`${t('pdf.total')}: ${formatCurrency(grandTotal)}`)
   return lines.join('\n')
 }
 
@@ -238,70 +279,160 @@ function buildSummaryHtml(vehicle: Vehicle, shopName?: string | null): string {
   const { activeProducts, laborTotal, partsTotal, subtotal, discount, grandTotal } =
     resolveTotals(vehicle)
   const shop = shopName?.trim()
-  const shopUpper = shop ? shop.toLocaleUpperCase('tr-TR') : ''
+  const upperLocale = numberLocale.startsWith('de') ? 'de-DE' : 'tr-TR'
+  const shopUpper = shop ? shop.toLocaleUpperCase(upperLocale) : ''
+  const kmLabel = formatKmLabel(vehicle.km)
+  const vehicleLine = [vehicle.brand, vehicle.model, vehicle.year].filter(Boolean).join(' ')
+
+  const infoRows = [
+    [t('pdf.plate'), vehicle.plate],
+    [t('pdf.vehicle'), vehicleLine || '—'],
+    [t('pdf.customer'), vehicle.customer.name],
+    [t('pdf.phone'), vehicle.customer.phone || '—'],
+    [t('pdf.serviceDate'), vehicle.createdAt ? formatDateTime(vehicle.createdAt) : '—'],
+    ...(kmLabel ? [[t('pdf.arrivalKm'), kmLabel]] : []),
+    [t('pdf.status'), statusLabel(vehicle.status)],
+  ]
+    .map(
+      ([label, value]) =>
+        `<tr><th>${escapeHtml(label)}</th><td>${escapeHtml(String(value))}</td></tr>`,
+    )
+    .join('')
 
   const serviceRows = vehicle.services
     .map(
       (s) =>
-        `<tr><td>${escapeHtml(s.title)}</td><td class="right">${formatCurrency(s.price)}</td></tr>`,
+        `<tr><td>${escapeHtml(s.title)}</td><td class="num">${formatCurrency(s.price)}</td></tr>`,
     )
     .join('')
   const productRows = activeProducts
     .map(
       (p) =>
-        `<tr><td>${escapeHtml(p.name)} (${p.quantity} adet)</td><td class="right">${formatCurrency(p.price * p.quantity)}</td></tr>`,
+        `<tr><td>${escapeHtml(p.name)}</td><td class="qty">${escapeHtml(String(p.quantity))}</td><td class="num">${formatCurrency(p.price * p.quantity)}</td></tr>`,
     )
     .join('')
 
   const discountRows =
     discount > 0
-      ? `<tr><td>Ara toplam</td><td class="right">${formatCurrency(subtotal)}</td></tr>
-    <tr><td>İskonto</td><td class="right discount">-${formatCurrency(discount)}</td></tr>`
+      ? `<tr><th>${escapeHtml(t('pdf.subtotal'))}</th><td class="num">${formatCurrency(subtotal)}</td></tr>
+         <tr class="disc"><th>${escapeHtml(t('pdf.discount'))}</th><td class="num">-${formatCurrency(discount)}</td></tr>`
       : ''
 
   return `<!DOCTYPE html>
-<html lang="tr">
+<html lang="${htmlLang}">
 <head>
 <meta charset="utf-8" />
+<title>${escapeHtml(t('pdf.formTitle'))}</title>
 <style>
-  body { font-family: -apple-system, Helvetica, Arial, sans-serif; color: #1a1a1a; padding: 24px; }
-  .shop-name {
-    font-size: 26px;
-    font-weight: 800;
-    letter-spacing: 0.04em;
-    text-align: center;
-    margin: 0 0 18px;
-    line-height: 1.2;
-    text-transform: uppercase;
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: #fff; }
+  body {
+    font-family: Helvetica, Arial, sans-serif;
+    color: #111;
+    padding: 28px 32px;
+    font-size: 13px;
+    line-height: 1.35;
   }
-  h1 { font-size: 20px; margin-bottom: 4px; }
-  h2 { font-size: 14px; color: #555; margin-top: 24px; margin-bottom: 8px; }
-  table { width: 100%; border-collapse: collapse; margin-bottom: 8px; }
-  td { padding: 6px 0; border-bottom: 1px solid #eee; font-size: 13px; }
-  .right { text-align: right; }
-  .meta { font-size: 13px; color: #444; line-height: 1.6; }
-  .totals td { font-size: 14px; padding: 4px 0; border-bottom: none; }
-  .totals .discount { color: #b45309; font-weight: 600; }
-  .totals .grand { font-weight: 700; font-size: 16px; border-top: 2px solid #1a1a1a; padding-top: 8px; }
+  .shop {
+    text-align: center;
+    font-size: 22px;
+    font-weight: 800;
+    letter-spacing: .04em;
+    text-transform: uppercase;
+    margin: 0 0 4px;
+  }
+  .title {
+    text-align: center;
+    font-size: 16px;
+    font-weight: 800;
+    margin: 0 0 18px;
+    padding-bottom: 12px;
+    border-bottom: 2px solid #111;
+  }
+  .sec {
+    font-size: 12px;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: .04em;
+    margin: 18px 0 8px;
+    color: #111;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    table-layout: fixed;
+  }
+  .info th, .info td,
+  .grid th, .grid td,
+  .sum th, .sum td {
+    border: 1px solid #222;
+    padding: 8px 10px;
+    vertical-align: middle;
+  }
+  .info th {
+    width: 32%;
+    text-align: left;
+    background: #efefef;
+    font-weight: 700;
+  }
+  .info td { font-weight: 600; }
+  .grid thead th {
+    background: #2f4a86;
+    color: #fff;
+    font-weight: 700;
+    text-align: left;
+  }
+  .grid td.num, .grid th.num,
+  .sum td.num { text-align: right; white-space: nowrap; }
+  .grid td.qty, .grid th.qty { text-align: center; width: 72px; }
+  .grid th.num { width: 120px; text-align: right; }
+  .sum th {
+    width: 70%;
+    text-align: left;
+    background: #efefef;
+    font-weight: 700;
+  }
+  .sum tr.disc th, .sum tr.disc td { color: #9a3412; background: #fff7ed; }
+  .sum tr.total th, .sum tr.total td {
+    background: #2f4a86;
+    color: #fff;
+    font-weight: 800;
+    font-size: 14px;
+  }
 </style>
 </head>
 <body>
-  ${shopUpper ? `<div class="shop-name">${escapeHtml(shopUpper)}</div>` : ''}
-  <h1>${escapeHtml(vehicle.plate)} — ${escapeHtml(vehicle.brand)} ${escapeHtml(vehicle.model)}</h1>
-  <div class="meta">
-    Müşteri: ${escapeHtml(vehicle.customer.name)}<br/>
-    Durum: ${escapeHtml(STATUS_LABELS[vehicle.status])}
-  </div>
+  ${shopUpper ? `<div class="shop">${escapeHtml(shopUpper)}</div>` : ''}
+  <div class="title">${escapeHtml(t('pdf.formTitle'))}</div>
 
-  ${vehicle.services.length > 0 ? `<h2>İşlemler</h2><table>${serviceRows}</table>` : ''}
-  ${activeProducts.length > 0 ? `<h2>Ürün / Parça</h2><table>${productRows}</table>` : ''}
+  <table class="info">${infoRows}</table>
 
-  <h2>Toplam</h2>
-  <table class="totals">
-    <tr><td>İşçilik</td><td class="right">${formatCurrency(laborTotal)}</td></tr>
-    <tr><td>Malzeme</td><td class="right">${formatCurrency(partsTotal)}</td></tr>
+  ${
+    vehicle.services.length > 0
+      ? `<div class="sec">${escapeHtml(t('pdf.services'))}</div>
+  <table class="grid">
+    <thead><tr><th>${escapeHtml(t('pdf.colDescription'))}</th><th class="num">${escapeHtml(t('pdf.colAmount'))}</th></tr></thead>
+    <tbody>${serviceRows}</tbody>
+  </table>`
+      : ''
+  }
+
+  ${
+    activeProducts.length > 0
+      ? `<div class="sec">${escapeHtml(t('pdf.parts'))}</div>
+  <table class="grid">
+    <thead><tr><th>${escapeHtml(t('pdf.colDescription'))}</th><th class="qty">${escapeHtml(t('pdf.colQty'))}</th><th class="num">${escapeHtml(t('pdf.colAmount'))}</th></tr></thead>
+    <tbody>${productRows}</tbody>
+  </table>`
+      : ''
+  }
+
+  <div class="sec">${escapeHtml(t('pdf.total'))}</div>
+  <table class="sum">
+    <tr><th>${escapeHtml(t('pdf.labor'))}</th><td class="num">${formatCurrency(laborTotal)}</td></tr>
+    <tr><th>${escapeHtml(t('pdf.materials'))}</th><td class="num">${formatCurrency(partsTotal)}</td></tr>
     ${discountRows}
-    <tr><td class="grand">Toplam</td><td class="right grand">${formatCurrency(grandTotal)}</td></tr>
+    <tr class="total"><th>${escapeHtml(t('pdf.total'))}</th><td class="num">${formatCurrency(grandTotal)}</td></tr>
   </table>
 </body>
 </html>`
@@ -309,8 +440,8 @@ function buildSummaryHtml(vehicle: Vehicle, shopName?: string | null): string {
 
 function openPrintPreview(html: string, plate?: string) {
   openWebPrintPreview(html, {
-    title: 'İş emri önizleme',
-    filename: `is-emri-${(plate || 'belge').replace(/\s+/g, '')}.html`,
+    title: t('pdf.formTitle'),
+    filename: `servis-formu-${(plate || 'belge').replace(/\s+/g, '')}.html`,
   })
 }
 
@@ -323,21 +454,75 @@ async function resolveVehicleForShare(vehicle: Vehicle): Promise<Vehicle> {
   }
 }
 
+async function openWhatsAppToCustomer(phoneRaw: string, text: string) {
+  const phone = normalizePhoneForWhatsApp(phoneRaw)
+  const appUrl = `whatsapp://send?phone=${phone}&text=${encodeURIComponent(text)}`
+  const webUrl = `https://wa.me/${phone}?text=${encodeURIComponent(text)}`
+  try {
+    const canOpen = await Linking.canOpenURL(appUrl)
+    await Linking.openURL(canOpen ? appUrl : webUrl)
+  } catch {
+    Alert.alert(t('alerts.whatsappFailed'), t('alerts.whatsappMissing'))
+  }
+}
+
+/** Android: PDF'i WhatsApp'a, mümkünse ilgili müşteri sohbetine gönder. */
+async function sharePdfToWhatsAppAndroid(fileUri: string, phoneRaw: string, caption: string) {
+  const phone = normalizePhoneForWhatsApp(phoneRaw)
+  const FileSystem = await import('expo-file-system/legacy')
+  const IntentLauncher = await import('expo-intent-launcher')
+  const contentUri = await FileSystem.getContentUriAsync(fileUri)
+  await IntentLauncher.startActivityAsync('android.intent.action.SEND', {
+    type: 'application/pdf',
+    packageName: 'com.whatsapp',
+    flags: 1,
+    extra: {
+      'android.intent.extra.STREAM': contentUri,
+      'android.intent.extra.TEXT': caption,
+      jid: `${phone}@s.whatsapp.net`,
+    },
+  })
+}
+
 async function sharePdf(vehicle: Vehicle) {
   const fresh = await resolveVehicleForShare(vehicle)
   const shopName = await getStoredShopName()
   const html = buildSummaryHtml(fresh, shopName)
+  const caption = `${fresh.plate} — ${fresh.brand} ${fresh.model}\n${t('vehicleDetail.customerLine', { name: fresh.customer.name })}`
+
+  // Web: HTML tablo önizleme (PDF butonu aynı görünümü indirir) + WhatsApp metin.
   if (Platform.OS === 'web') {
     openPrintPreview(html, fresh.plate)
+    await openWhatsAppToCustomer(
+      fresh.customer.phone,
+      `${caption}\n\n${t('vehicleDetail.pdfWhatsappCaption')}`,
+    )
     return
   }
+
   try {
     const { uri } = await Print.printToFileAsync({ html })
+
+    if (Platform.OS === 'android') {
+      try {
+        await sharePdfToWhatsAppAndroid(uri, fresh.customer.phone, caption)
+        return
+      } catch {
+        /* WhatsApp intent başarısızsa sohbet + genel paylaşım */
+      }
+    }
+
+    // iOS / Android yedek: müşteri sohbetini aç + PDF paylaşım ekranı
+    await openWhatsAppToCustomer(fresh.customer.phone, caption)
     const canShare = await Sharing.isAvailableAsync()
     if (canShare) {
-      await Sharing.shareAsync(uri, { mimeType: 'application/pdf', UTI: 'com.adobe.pdf' })
+      await Sharing.shareAsync(uri, {
+        mimeType: 'application/pdf',
+        UTI: 'com.adobe.pdf',
+        dialogTitle: t('vehicleDetail.pdfDialogTitle'),
+      })
     } else {
-      Alert.alert('Paylaşım kullanılamıyor', 'Bu cihazda paylaşım özelliği bulunamadı.')
+      Alert.alert(t('alerts.shareUnavailable'), t('alerts.sharePdfUnavailable'))
     }
   } catch (e) {
     showError(e)
@@ -358,7 +543,7 @@ async function shareAsText(vehicle: Vehicle) {
     }
     try {
       await navigator.clipboard.writeText(text)
-      Alert.alert('Kopyalandı', 'İş özeti panoya kopyalandı.')
+      Alert.alert(t('alerts.copied'), t('alerts.jobSummaryCopied'))
     } catch (e) {
       showError(e)
     }
@@ -374,30 +559,25 @@ async function shareAsText(vehicle: Vehicle) {
 async function shareViaWhatsApp(vehicle: Vehicle) {
   const fresh = await resolveVehicleForShare(vehicle)
   const text = buildSummaryText(fresh, await getStoredShopName())
-  const phone = normalizePhoneForWhatsApp(fresh.customer.phone)
-  const appUrl = `whatsapp://send?phone=${phone}&text=${encodeURIComponent(text)}`
-  const webUrl = `https://wa.me/${phone}?text=${encodeURIComponent(text)}`
-  try {
-    const canOpen = await Linking.canOpenURL(appUrl)
-    await Linking.openURL(canOpen ? appUrl : webUrl)
-  } catch {
-    Alert.alert('WhatsApp açılamadı', 'WhatsApp yüklü değil veya açılamadı.')
-  }
+  await openWhatsAppToCustomer(fresh.customer.phone, text)
 }
 
 type Tab = 'bilgiler' | 'sikayet' | 'islem' | 'urun'
 type IconType = typeof Wrench
 
-const tabs: { key: Tab; label: string }[] = [
-  { key: 'bilgiler', label: 'Bilgiler' },
-  { key: 'sikayet', label: 'Şikayet' },
-  { key: 'islem', label: 'İşlemler' },
-  { key: 'urun', label: 'Ürünler' },
-]
+function detailTabs(): { key: Tab; label: string }[] {
+  return [
+    { key: 'bilgiler', label: t('vehicleDetail.tabInfo') },
+    { key: 'sikayet', label: t('vehicleDetail.tabComplaint') },
+    { key: 'islem', label: t('vehicleDetail.tabServices') },
+    { key: 'urun', label: t('vehicleDetail.tabProducts') },
+  ]
+}
 
 export function VehicleDetail({
   vehicle,
   serviceCatalog: catalogProp,
+  serviceCategories = [],
   currentUser,
   staff,
   onBack: _onBack,
@@ -422,6 +602,7 @@ export function VehicleDetail({
 }: {
   vehicle: Vehicle
   serviceCatalog?: ServiceCatalogItem[]
+  serviceCategories?: ServiceCategory[]
   currentUser: CurrentUser | null
   staff: StaffMember[]
   onBack: () => void
@@ -458,7 +639,8 @@ export function VehicleDetail({
   const [tab, setTab] = useState<Tab>('bilgiler')
   const [assignOpen, setAssignOpen] = useState(false)
   const [newVisitOpen, setNewVisitOpen] = useState(false)
-  const [newVisitDate, setNewVisitDate] = useState(turkeyTodayIso)
+  const [newVisitDate, setNewVisitDate] = useState(turkeyNowIso)
+  const initialNewVisitRef = useRef(newVisitDate)
   const [newVisitComplaint, setNewVisitComplaint] = useState('')
   const [shareOpen, setShareOpen] = useState(false)
   const [payOpen, setPayOpen] = useState(false)
@@ -472,23 +654,25 @@ export function VehicleDetail({
   const canAssign = !!currentUser && ASSIGNABLE_ROLES.includes(currentUser.role)
 
   function promptNewVisit() {
-    setNewVisitDate(turkeyTodayIso())
+    const now = turkeyNowIso()
+    initialNewVisitRef.current = now
+    setNewVisitDate(now)
     setNewVisitComplaint('')
     setNewVisitOpen(true)
   }
 
   function confirmNewVisit() {
-    const date = newVisitDate || turkeyTodayIso()
+    const openedAt = openedAtIfChanged(newVisitDate, initialNewVisitRef.current)
     const complaint = newVisitComplaint.trim() || undefined
     setNewVisitOpen(false)
-    onOpenNewVisit(complaint, date)
+    onOpenNewVisit(complaint, openedAt)
   }
 
   function handleStatusError(e: unknown) {
     if (e instanceof WorkOrderReopenBlockedError) {
-      Alert.alert('Durum değiştirilemedi', e.message, [
-        { text: 'İptal', style: 'cancel' },
-        { text: 'Yeni Servis Kaydı Aç', onPress: () => promptNewVisit() },
+      Alert.alert(t('vehicleDetail.statusChangeFailed'), e.message, [
+        { text: t('common.cancelAlt'), style: 'cancel' },
+        { text: t('vehicleDetail.openNewService'), onPress: () => promptNewVisit() },
       ])
     } else {
       showError(e)
@@ -554,12 +738,12 @@ export function VehicleDetail({
 
     if (s === 'odeme_tamamlandi' && remaining > 0) {
       Alert.alert(
-        'Kalan tutar var',
-        `Henüz ${formatCurrency(remaining)} ödenmedi. Yine de Ödeme Tamamlandı olarak işaretlensin mi?`,
+        t('vehicleDetail.remainingBalanceTitle'),
+        t('vehicleDetail.markPaidPrompt', { amount: formatCurrency(remaining) }),
         [
-          { text: 'İptal', style: 'cancel' },
+          { text: t('common.cancelAlt'), style: 'cancel' },
           {
-            text: 'Evet',
+            text: t('common.yes'),
             style: 'destructive',
             onPress: () => {
               void applyStatus('odeme_tamamlandi')
@@ -573,12 +757,12 @@ export function VehicleDetail({
     if (s === 'teslim_edildi' && (paymentNotDone || remaining > 0)) {
       const detail =
         remaining > 0
-          ? `Henüz ${formatCurrency(remaining)} ödenmedi. Önce ödeme almanız önerilir.`
-          : 'Ödeme henüz tamamlanmadı. Önce Ödeme Tamamlandı yapmanız önerilir.'
-      Alert.alert('Ödeme alınmadı', `${detail}\n\nYine de teslim edilsin mi?`, [
-        { text: 'İptal', style: 'cancel' },
+          ? t('vehicleDetail.paymentRemainRecommend', { amount: formatCurrency(remaining) })
+          : t('vehicleDetail.paymentNotCompleteRecommend')
+      Alert.alert(t('vehicleDetail.paymentNotReceived'), `${detail}\n\n${t('vehicleDetail.deliverAnyway')}`, [
+        { text: t('common.cancelAlt'), style: 'cancel' },
         {
-          text: 'Yine de Teslim Et',
+          text: t('vehicleDetail.deliverAnywayBtn'),
           style: 'destructive',
           onPress: () => {
             void applyStatus('teslim_edildi')
@@ -666,7 +850,7 @@ export function VehicleDetail({
                 className="h-12 flex-row items-center justify-center gap-2 rounded-xl bg-accent active:opacity-90"
               >
                 <PlayCircle size={18} color={colors.accentForeground} />
-                <Text className="text-sm font-extrabold text-accent-foreground">İşleme Al</Text>
+                <Text className="text-sm font-extrabold text-accent-foreground">{t('vehicleDetail.takeJob')}</Text>
               </Pressable>
               {onDeleteWaiting ? (
                 <Pressable
@@ -674,7 +858,7 @@ export function VehicleDetail({
                   className="h-12 flex-row items-center justify-center gap-2 rounded-xl border-2 border-destructive/40 bg-destructive/10 active:opacity-90"
                 >
                   <Trash2 size={18} color={colors.destructive} />
-                  <Text className="text-sm font-extrabold text-destructive">Kaydı Sil</Text>
+                  <Text className="text-sm font-extrabold text-destructive">{t('vehicleDetail.deleteRecord')}</Text>
                 </Pressable>
               ) : null}
             </View>
@@ -686,7 +870,7 @@ export function VehicleDetail({
               className="mt-3 h-12 flex-row items-center justify-center gap-2 rounded-xl bg-chart-4 active:opacity-90"
             >
               <Check size={18} color="#fff" />
-              <Text className="text-sm font-extrabold text-white">İşlemi Tamamla</Text>
+              <Text className="text-sm font-extrabold text-white">{t('vehicleDetail.completeJob')}</Text>
             </Pressable>
           ) : null}
 
@@ -697,7 +881,7 @@ export function VehicleDetail({
             >
               <Banknote size={18} color={colors.primaryForeground} />
               <Text className="text-sm font-extrabold text-primary-foreground">
-                Müşteriden Tahsilat · {formatCurrency(remaining)}
+                {t('vehicleDetail.collect')} · {formatCurrency(remaining)}
               </Text>
             </Pressable>
           ) : null}
@@ -708,7 +892,7 @@ export function VehicleDetail({
               className="mt-3 h-12 flex-row items-center justify-center gap-2 rounded-xl bg-chart-4 active:opacity-90"
             >
               <Banknote size={18} color="#fff" />
-              <Text className="text-sm font-extrabold text-white">Ödemeyi Onayla</Text>
+              <Text className="text-sm font-extrabold text-white">{t('vehicleDetail.confirmPayment')}</Text>
             </Pressable>
           ) : null}
 
@@ -719,7 +903,7 @@ export function VehicleDetail({
             >
               <Check size={18} color={colors.accentForeground} />
               <Text className="text-sm font-extrabold text-accent-foreground">
-                Müşteriye Teslim Et
+                {t('vehicleDetail.deliver')}
               </Text>
             </Pressable>
           ) : null}
@@ -731,7 +915,7 @@ export function VehicleDetail({
             >
               <CalendarPlus size={18} color={colors.primaryForeground} />
               <Text className="text-sm font-extrabold text-primary-foreground">
-                Yeni Servis Kaydı
+                {t('vehicleDetail.newService')}
               </Text>
             </Pressable>
           ) : null}
@@ -739,7 +923,9 @@ export function VehicleDetail({
           {showPaymentUi && (
             <View className="mt-3 rounded-2xl border border-border bg-secondary/60 px-3 py-3">
               <View className="flex-row items-center justify-between">
-                <Text className="text-sm font-semibold text-muted-foreground">Kalan tutar</Text>
+                <Text className="text-sm font-semibold text-muted-foreground">
+                  {t('vehicleDetail.remainingAmount')}
+                </Text>
                 <Text className="text-base font-extrabold text-foreground">
                   {formatCurrency(remaining)}
                 </Text>
@@ -753,7 +939,7 @@ export function VehicleDetail({
                 >
                   <Banknote size={17} color={colors.primaryForeground} />
                   <Text className="text-sm font-extrabold text-primary-foreground">
-                    Müşteriden Tahsilat
+                    {t('vehicleDetail.collect')}
                   </Text>
                 </Pressable>
               ) : null}
@@ -763,7 +949,9 @@ export function VehicleDetail({
                   onPress={() => setDiscountOpen(true)}
                   className="h-12 flex-1 flex-row items-center justify-center gap-2 rounded-xl border-2 border-border bg-card active:opacity-90"
                 >
-                  <Text className="text-sm font-extrabold text-foreground">İskonto</Text>
+                  <Text className="text-sm font-extrabold text-foreground">
+                    {t('vehicleDetail.discount')}
+                  </Text>
                 </Pressable>
                 <Pressable
                   onPress={() => setIbanOpen(true)}
@@ -778,15 +966,15 @@ export function VehicleDetail({
                 <View className="mt-3 border-t border-border pt-3">
                   <View className="mb-2 flex-row items-center justify-between">
                     <Text className="text-xs font-bold uppercase tracking-wide text-muted-foreground">
-                      Ödemeler
+                      {t('vehicleDetail.payments')}
                     </Text>
                     <Text className="text-xs font-semibold text-muted-foreground">
-                      Ödenen {formatCurrency(paidTotal)}
+                      {t('vehicleDetail.paidLabel', { amount: formatCurrency(paidTotal) })}
                     </Text>
                   </View>
                   {payments.length === 0 ? (
                     <Text className="text-xs text-muted-foreground">
-                      Ödeme kaydı yüklenemedi. Aşağı çekerek yenileyin.
+                      {t('vehicleDetail.paymentsLoadError')}
                     </Text>
                   ) : (
                     <View className="gap-2">
@@ -797,12 +985,12 @@ export function VehicleDetail({
                           onEdit={() => setEditPayment(p)}
                           onDelete={() => {
                             Alert.alert(
-                              'Ödemeyi sil',
-                              `${formatCurrency(p.amount)} tutarındaki ödeme silinsin mi?\nBu tahsilatla birlikte yazılan tedarikçi ödemesi de geri alınır.`,
+                              t('vehicleDetail.deletePayment'),
+                              t('vehicleDetail.deletePaymentBody', { amount: formatCurrency(p.amount) }),
                               [
-                                { text: 'İptal', style: 'cancel' },
+                                { text: t('common.cancelAlt'), style: 'cancel' },
                                 {
-                                  text: 'Sil',
+                                  text: t('common.delete'),
                                   style: 'destructive',
                                   onPress: () => {
                                     onDeletePayment(p.id)
@@ -829,7 +1017,7 @@ export function VehicleDetail({
             <View className="mt-2.5 flex-row items-center gap-1.5">
               <User size={13} color={colors.mutedForeground} />
               <Text className="text-xs font-semibold text-muted-foreground">
-                Bu işi yapan: {vehicle.assignedTo}
+                {t('vehicleDetail.assignedTo', { name: vehicle.assignedTo })}
               </Text>
             </View>
           ) : null}
@@ -841,12 +1029,12 @@ export function VehicleDetail({
 
         <View className="bg-background px-3 pt-3" style={{ marginTop: -8 }}>
           <View className="flex-row gap-1 rounded-2xl bg-secondary p-1">
-            {tabs.map((t) => {
-              const active = tab === t.key
+            {detailTabs().map((tabItem) => {
+              const active = tab === tabItem.key
               return (
                 <Pressable
-                  key={t.key}
-                  onPress={() => setTab(t.key)}
+                  key={tabItem.key}
+                  onPress={() => setTab(tabItem.key)}
                   className={cn('flex-1 rounded-xl py-2.5', active && 'bg-card')}
                   style={active ? cardShadow : undefined}
                 >
@@ -856,7 +1044,7 @@ export function VehicleDetail({
                       active ? 'text-foreground' : 'text-muted-foreground',
                     )}
                   >
-                    {t.label}
+                    {tabItem.label}
                   </Text>
                 </Pressable>
               )
@@ -880,6 +1068,7 @@ export function VehicleDetail({
             <ServiceTab
               vehicle={vehicle}
               catalog={serviceCatalog}
+              categories={serviceCategories}
               onAdd={onAddService}
               onUpdate={onUpdateService}
               onDelete={onDeleteService}
@@ -900,13 +1089,13 @@ export function VehicleDetail({
           <View className="px-5 pb-5">
             <View className="rounded-2xl bg-foreground px-5 py-4">
               <View className="flex-row items-center justify-between">
-                <Text className="text-sm font-medium text-background/70">İşçilik</Text>
+                <Text className="text-sm font-medium text-background/70">{t('common.labor')}</Text>
                 <Text className="text-sm font-bold text-background/90">
                   {formatCurrency(laborTotal)}
                 </Text>
               </View>
               <View className="mt-1.5 flex-row items-center justify-between">
-                <Text className="text-sm font-medium text-background/70">Malzeme</Text>
+                <Text className="text-sm font-medium text-background/70">{t('common.parts')}</Text>
                 <Text className="text-sm font-bold text-background/90">
                   {formatCurrency(partsTotal)}
                 </Text>
@@ -916,14 +1105,14 @@ export function VehicleDetail({
                   onPress={() => setDiscountOpen(true)}
                   className="mt-1.5 flex-row items-center justify-between"
                 >
-                  <Text className="text-sm font-medium text-background/70">İskonto</Text>
+                  <Text className="text-sm font-medium text-background/70">{t('common.discount')}</Text>
                   <Text className="text-sm font-bold text-background/90">
-                    {discount > 0 ? `−${formatCurrency(discount)}` : 'Ekle'}
+                    {discount > 0 ? `−${formatCurrency(discount)}` : t('common.add')}
                   </Text>
                 </Pressable>
               )}
               <View className="mt-2.5 flex-row items-center justify-between border-t border-background/15 pt-2.5">
-                <Text className="text-sm font-semibold text-background/80">Toplam</Text>
+                <Text className="text-sm font-semibold text-background/80">{t('common.total')}</Text>
                 <Text className="text-xl font-extrabold text-background">
                   {formatCurrency(total)}
                 </Text>
@@ -931,13 +1120,13 @@ export function VehicleDetail({
               {(paidTotal > 0 || payments.length > 0) && (
                 <>
                   <View className="mt-1.5 flex-row items-center justify-between">
-                    <Text className="text-sm font-medium text-background/70">Ödenen</Text>
+                    <Text className="text-sm font-medium text-background/70">{t('common.paid')}</Text>
                     <Text className="text-sm font-bold text-background/90">
                       {formatCurrency(paidTotal)}
                     </Text>
                   </View>
                   <View className="mt-1.5 flex-row items-center justify-between">
-                    <Text className="text-sm font-semibold text-background/80">Kalan</Text>
+                    <Text className="text-sm font-semibold text-background/80">{t('common.remaining')}</Text>
                     <Text className="text-base font-extrabold text-background">
                       {formatCurrency(remaining)}
                     </Text>
@@ -952,12 +1141,12 @@ export function VehicleDetail({
                           onEdit={() => setEditPayment(p)}
                           onDelete={() => {
                             Alert.alert(
-                              'Ödemeyi sil',
-                              `${formatCurrency(p.amount)} tutarındaki ödeme silinsin mi?\nBu tahsilatla birlikte yazılan tedarikçi ödemesi de geri alınır.`,
+                              t('vehicleDetail.deletePayment'),
+                              t('vehicleDetail.deletePaymentBody', { amount: formatCurrency(p.amount) }),
                               [
-                                { text: 'İptal', style: 'cancel' },
+                                { text: t('common.cancelAlt'), style: 'cancel' },
                                 {
-                                  text: 'Sil',
+                                  text: t('common.delete'),
                                   style: 'destructive',
                                   onPress: () => {
                                     onDeletePayment(p.id)
@@ -1002,23 +1191,23 @@ export function VehicleDetail({
       <AppSheet
         visible={newVisitOpen}
         onClose={() => setNewVisitOpen(false)}
-        title="Yeni Servis Kaydı"
-        subtitle={`${vehicle.plate} için yeni servis kaydı açılacak. Geçmiş tarihli geliş için tarihi değiştirin.`}
+        title={t('vehicleDetail.newService')}
+        subtitle={t('vehicleDetail.newServiceSubtitle', { plate: vehicle.plate })}
       >
         <View className="gap-3">
           <ArrivalDateField value={newVisitDate} onChange={setNewVisitDate} />
           <TextArea
-            label="Şikayet (isteğe bağlı)"
+            label={t('vehicleDetail.complaintOptional')}
             value={newVisitComplaint}
             onChange={setNewVisitComplaint}
             rows={3}
-            placeholder="Örn: Periyodik bakım"
+            placeholder={t('vehicleDetail.newServicePlaceholder')}
           />
           <Pressable
             onPress={confirmNewVisit}
             className="h-12 items-center justify-center rounded-2xl bg-accent active:opacity-90"
           >
-            <Text className="text-sm font-extrabold text-accent-foreground">Aç</Text>
+            <Text className="text-sm font-extrabold text-accent-foreground">{t('vehicleDetail.openBtn')}</Text>
           </Pressable>
           <SheetCancelButton onPress={() => setNewVisitOpen(false)} />
         </View>
@@ -1029,8 +1218,8 @@ export function VehicleDetail({
         onClose={() => {
           if (!deleting) setDeleteOpen(false)
         }}
-        title="Kaydı sil"
-        subtitle={`${vehicle.plate} bekleyen kaydı sistemden silinsin mi? İşleme alınmamış kayıtlar silinebilir.`}
+        title={t('vehicleDetail.deleteTitle')}
+        subtitle={t('vehicleDetail.deleteSubtitle', { plate: vehicle.plate })}
       >
         <Pressable
           disabled={deleting}
@@ -1045,7 +1234,7 @@ export function VehicleDetail({
           className="h-12 items-center justify-center rounded-2xl bg-destructive active:opacity-90"
         >
           <Text className="text-sm font-extrabold text-white">
-            {deleting ? 'Siliniyor...' : 'Sil'}
+            {deleting ? t('vehicleDetail.deleting') : t('common.delete')}
           </Text>
         </Pressable>
         <SheetCancelButton onPress={() => setDeleteOpen(false)} />
@@ -1063,8 +1252,8 @@ export function VehicleDetail({
             try {
               const pid = result.paymentId
               const desc = pid
-                ? `İş emri tahsilatı · ${vehicle.plate} · pid:${pid}`
-                : `İş emri tahsilatı · ${vehicle.plate}`
+                ? t('vehicleDetail.workOrderCollectionDesc', { plate: vehicle.plate, pid })
+                : t('vehicleDetail.workOrderCollectionDescNoPid', { plate: vehicle.plate })
               const ledger = await recordSupplierPayment(
                 supplierPay.id,
                 supplierPay.amount,
@@ -1072,13 +1261,20 @@ export function VehicleDetail({
                 supplierPay.method,
               )
               Alert.alert(
-                'Kaydedildi',
-                `Müşteri tahsilatı: ${formatCurrency(amount)}\n${supplierPay.name} ödemesi: ${formatCurrency(supplierPay.amount)}\nYeni tedarikçi bakiyesi: ${formatCurrency(ledger.supplier.balance)}`,
+                t('alerts.saved'),
+                t('vehicleDetail.collectionBreakdown', {
+                  cust: formatCurrency(amount),
+                  supplier: supplierPay.name,
+                  spay: formatCurrency(supplierPay.amount),
+                  bal: formatCurrency(ledger.supplier.balance),
+                }),
               )
             } catch (e) {
               Alert.alert(
-                'Tahsilat alındı',
-                `Müşteri ödemesi kaydedildi ancak tedarikçi ödemesi yazılamadı.\n${e instanceof Error ? e.message : 'Tekrar deneyin.'}`,
+                t('vehicleDetail.collectionOk'),
+                t('vehicleDetail.collectionPartialFail', {
+                  detail: e instanceof Error ? e.message : t('alerts.tryAgain'),
+                }),
               )
             }
           }
@@ -1100,7 +1296,7 @@ export function VehicleDetail({
             ? editPayment.method
             : 'nakit'
         }
-        title="Ödemeyi Düzenle"
+        mode="edit"
         onClose={() => setEditPayment(null)}
         onSubmit={async (amount, method) => {
           if (!editPayment) return
@@ -1144,10 +1340,10 @@ function StatusStepper({
   return (
     <View className="mt-4 rounded-2xl border border-border bg-secondary/50 px-2.5 py-2.5">
       <Text className="mb-2 text-[11px] font-bold uppercase tracking-wide text-muted-foreground">
-        Durum · {STATUS_LABELS[status]}
+        {t('vehicleDetail.status')} · {STATUS_LABELS[status]}
       </Text>
       <View className="flex-row items-center">
-        {STATUS_STEPS.map((step, i) => {
+        {statusSteps().map((step, i) => {
           const done = i < activeIdx
           const active = i === activeIdx
           return (
@@ -1187,7 +1383,7 @@ function StatusStepper({
                   {step.short}
                 </Text>
               </Pressable>
-              {i < STATUS_STEPS.length - 1 ? (
+              {i < STATUS_STEP_KEYS.length - 1 ? (
                 <View
                   className={cn('mb-4 h-0.5 w-1.5', i < activeIdx ? 'bg-chart-4' : 'bg-border')}
                 />
@@ -1213,35 +1409,37 @@ function ShareSheet({
     <AppSheet
       visible={visible}
       onClose={onClose}
-      title="Paylaş"
-      subtitle={`${vehicle.plate} iş emrini nasıl paylaşmak istersiniz?`}
+      title={t('vehicleDetail.shareTitle')}
+      subtitle={t('vehicleDetail.shareSubtitle', { plate: vehicle.plate })}
     >
       <SheetActionList
         onClose={onClose}
         actions={[
           {
             key: 'whatsapp',
-            label: "WhatsApp'tan Paylaş",
-            description: 'Müşteriye mesaj olarak gönder',
+            label: t('vehicleDetail.shareWhatsapp'),
+            description: t('vehicleDetail.shareWhatsappDesc'),
             icon: MessageCircle,
             tone: 'accent',
             onPress: () => shareViaWhatsApp(vehicle),
           },
           {
             key: 'text',
-            label: 'Detay Paylaş',
-            description: 'Özet metni diğer uygulamalarla gönder',
+            label: t('vehicleDetail.shareDetail'),
+            description: t('vehicleDetail.shareDetailDesc'),
             icon: Share2,
             tone: 'primary',
             onPress: () => shareAsText(vehicle),
           },
           {
             key: 'pdf',
-            label: 'PDF Paylaş',
-            description: 'Yazdırılabilir PDF oluştur',
+            label: t('vehicleDetail.sharePdf'),
+            description: t('vehicleDetail.sharePdfDesc'),
             icon: FileText,
             tone: 'primary',
-            onPress: () => sharePdf(vehicle),
+            onPress: () => {
+              void sharePdf(vehicle)
+            },
           },
         ]}
       />
@@ -1279,7 +1477,7 @@ function StatusTimeline({ workOrderId }: { workOrderId: string }) {
       >
         <View className="flex-row items-center gap-2">
           <History size={16} color={colors.primary} />
-          <Text className="text-sm font-bold text-foreground">Zaman Çizelgesi</Text>
+          <Text className="text-sm font-bold text-foreground">{t('vehicleDetail.timeline')}</Text>
         </View>
         {open ? (
           <ChevronUp size={18} color={colors.mutedForeground} />
@@ -1293,7 +1491,7 @@ function StatusTimeline({ workOrderId }: { workOrderId: string }) {
             <ActivityIndicator color={colors.primary} />
           ) : entries.length === 0 ? (
             <Text className="py-2 text-xs text-muted-foreground">
-              Henüz durum değişikliği yok.
+              {t('vehicleDetail.noStatusChanges')}
             </Text>
           ) : (
             entries.map((e, i) => (
@@ -1361,7 +1559,7 @@ function PaymentRow({
             {formatCurrency(payment.amount)}
             <Text className={dark ? 'font-medium text-background/70' : 'font-medium text-muted-foreground'}>
               {' · '}
-              {PAY_METHOD_LABELS[payment.method] ?? payment.method}
+              {payMethodLabel(payment.method)}
             </Text>
           </Text>
           <Text className={dark ? 'mt-0.5 text-xs text-background/60' : 'mt-0.5 text-xs text-muted-foreground'}>
@@ -1386,7 +1584,7 @@ function PaymentRow({
                 : 'text-xs font-bold text-secondary-foreground'
             }
           >
-            Düzenle
+            {t('common.edit')}
           </Text>
         </Pressable>
         <Pressable
@@ -1403,7 +1601,7 @@ function PaymentRow({
               dark ? 'text-xs font-bold text-background' : 'text-xs font-bold text-destructive'
             }
           >
-            Sil
+            {t('common.delete')}
           </Text>
         </Pressable>
       </View>
@@ -1411,17 +1609,10 @@ function PaymentRow({
   )
 }
 
-const PAY_METHODS: { key: 'nakit' | 'kart' | 'havale'; label: string }[] = [
-  { key: 'nakit', label: 'Nakit' },
-  { key: 'kart', label: 'Kart' },
-  { key: 'havale', label: 'Havale' },
-]
+const PAY_METHOD_KEYS = ['nakit', 'kart', 'havale'] as const
 
-const PAY_METHOD_LABELS: Record<string, string> = {
-  nakit: 'Nakit',
-  kart: 'Kart',
-  havale: 'Havale',
-  diger: 'Diğer',
+function payMethods(): { key: (typeof PAY_METHOD_KEYS)[number]; label: string }[] {
+  return PAY_METHOD_KEYS.map((key) => ({ key, label: payMethodLabel(key) }))
 }
 
 type JobSupplierPayOption = {
@@ -1444,7 +1635,7 @@ function jobSupplierPayOptions(products: ProductItem[]): JobSupplierPayOption[] 
     } else {
       map.set(p.supplierId, {
         id: p.supplierId,
-        name: p.supplierName?.trim() || 'Tedarikçi',
+        name: p.supplierName?.trim() || t('vehicleDetail.supplierDefault'),
         suggestAmount: cost,
       })
     }
@@ -1468,22 +1659,24 @@ function SupplierSplitSummary({
   const custVal = Number(String(customerAmount).replace(',', '.')) || 0
   const supVal = Number(String(supplierAmount).replace(',', '.')) || 0
   const leftover = Math.round((custVal - supVal) * 100) / 100
-  const name = supplierName ?? 'tedarikçiye'
+  const name = supplierName ?? t('vehicleDetail.supplierFallback')
 
   return (
     <View className="mt-1 gap-1 rounded-xl border border-border bg-card px-3 py-2.5">
       <Text className="text-xs text-muted-foreground">
-        Müşteriden <Text className="font-extrabold text-foreground">{formatCurrency(custVal)}</Text> tahsil
-        edilecek, bunun <Text className="font-extrabold text-foreground">{formatCurrency(supVal)}</Text>{"'"}si{' '}
-        {name}{"'"}ye ödenecek.
+        {t('vehicleDetail.splitCollectLine', {
+          cust: formatCurrency(custVal),
+          sup: formatCurrency(supVal),
+          name,
+        })}
       </Text>
       {leftover > 0.005 ? (
         <Text className="text-xs font-bold text-amber-600">
-          Kalan {formatCurrency(leftover)} tedarikçiye gitmez, işletmede kalır.
+          {t('vehicleDetail.splitLeftoverShop', { amount: formatCurrency(leftover) })}
         </Text>
       ) : leftover < -0.005 ? (
         <Text className="text-xs font-bold text-destructive">
-          Tedarikçiye ödenen, müşteriden alınandan {formatCurrency(-leftover)} fazla!
+          {t('vehicleDetail.splitSupplierOver', { amount: formatCurrency(-leftover) })}
         </Text>
       ) : null}
     </View>
@@ -1498,7 +1691,7 @@ function PaymentSheet({
   onSubmit,
   initialAmount,
   initialMethod,
-  title = 'Müşteriden Tahsilat',
+  mode = 'collect',
   jobSuppliers = EMPTY_JOB_SUPPLIERS,
 }: {
   visible: boolean
@@ -1513,10 +1706,12 @@ function PaymentSheet({
   ) => Promise<void>
   initialAmount?: number
   initialMethod?: 'nakit' | 'kart' | 'havale'
-  title?: string
+  mode?: 'collect' | 'edit'
   /** Tahsilatta birlikte kaydedilebilecek tedarikçi ödemeleri (sadece yeni tahsilat). */
   jobSuppliers?: JobSupplierPayOption[]
 }) {
+  const isEdit = mode === 'edit'
+  const sheetTitle = isEdit ? t('vehicleDetail.editPayment') : t('vehicleDetail.collect')
   const [amount, setAmount] = useState('')
   const [method, setMethod] = useState<'nakit' | 'kart' | 'havale'>('nakit')
   const [busy, setBusy] = useState(false)
@@ -1529,7 +1724,7 @@ function PaymentSheet({
   /** Müşteri tutarı elle değiştirildiyse tedarikçi tutarıyla senkron kesilir. */
   const [customerAmountTouched, setCustomerAmountTouched] = useState(false)
   const cap = Math.max(0, Math.round(maxAmount * 100) / 100)
-  const canOfferSupplier = title !== 'Ödemeyi Düzenle' && jobSuppliers.length > 0
+  const canOfferSupplier = !isEdit && jobSuppliers.length > 0
   const selectedSupplier = jobSuppliers.find((s) => s.id === supplierId) ?? jobSuppliers[0]
 
   function supplierDefaultFor(customerAmountStr: string, supplier?: JobSupplierPayOption) {
@@ -1560,7 +1755,7 @@ function PaymentSheet({
       const capped = Math.min(seed, cap)
       const first = jobSuppliers[0]
       const autoSupplier =
-        title !== 'Ödemeyi Düzenle' && jobSuppliers.some((s) => s.suggestAmount > 0)
+        !isEdit && jobSuppliers.some((s) => s.suggestAmount > 0)
       const seedStr = autoSupplier
         ? customerDefaultWithSupplier(capped, first)
         : capped > 0
@@ -1578,7 +1773,7 @@ function PaymentSheet({
       setSupplierMethod(initialMethod ?? 'nakit')
     }
     wasVisibleRef.current = visible
-  }, [visible, remaining, initialAmount, initialMethod, cap, jobSuppliers, title])
+  }, [visible, remaining, initialAmount, initialMethod, cap, jobSuppliers, isEdit])
 
   function handleCustomerAmountChange(v: string) {
     setCustomerAmountTouched(true)
@@ -1615,13 +1810,13 @@ function PaymentSheet({
   async function submit() {
     const value = Number(String(amount).replace(',', '.'))
     if (!Number.isFinite(value) || value <= 0) {
-      Alert.alert('Geçersiz tutar', '0\'dan büyük bir tutar girin.')
+      Alert.alert(t('alerts.invalidAmount'), t('vehicleDetail.amountOverZero'))
       return
     }
     if (value > cap + 0.001) {
       Alert.alert(
         'Tutar fazla',
-        `Kalan tutardan (${formatCurrency(cap)}) fazla ödeme alınamaz.`,
+        t('vehicleDetail.amountOverCap', { cap: formatCurrency(cap) }),
       )
       return
     }
@@ -1632,7 +1827,7 @@ function PaymentSheet({
     if (canOfferSupplier && paySupplierAlso && selectedSupplier) {
       const sVal = Number(String(supplierAmount).replace(',', '.'))
       if (!Number.isFinite(sVal) || sVal <= 0) {
-        Alert.alert('Tedarikçi tutarı', 'Tedarikçi ödemesi için 0\'dan büyük tutar girin veya seçeneği kapatın.')
+        Alert.alert(t('vehicleDetail.supplierAmountTitle'), t('vehicleDetail.supplierAmountBody'))
         return
       }
       supplierPay = {
@@ -1657,28 +1852,28 @@ function PaymentSheet({
     <AppSheet
       visible={visible}
       onClose={onClose}
-      title={title}
+      title={sheetTitle}
       subtitle={
-        title === 'Ödemeyi Düzenle'
-          ? `En fazla: ${formatCurrency(cap)}`
-          : `Kalan: ${formatCurrency(remaining)}`
+        isEdit
+          ? t('vehicleDetail.paymentMaxSubtitle', { cap: formatCurrency(cap) })
+          : t('vehicleDetail.paymentRemainSubtitle', { remaining: formatCurrency(remaining) })
       }
     >
       <TextField
-        label="Müşteriden alınan (₺)"
+        label={t('vehicleDetail.customerCollected')}
         value={amount}
         onChange={handleCustomerAmountChange}
         inputMode="numeric"
         placeholder="0"
       />
       <Text className="mt-1.5 text-xs text-muted-foreground">
-        En fazla {formatCurrency(cap)} alabilirsiniz.
+        {t('vehicleDetail.maxCollectHint', { cap: formatCurrency(cap) })}
       </Text>
       <Text className="mb-2 mt-3 text-xs font-bold uppercase tracking-wide text-muted-foreground">
-        Tahsilat yöntemi
+        {t('vehicleDetail.collectionMethod')}
       </Text>
       <View className="flex-row gap-2">
-        {PAY_METHODS.map((m) => {
+        {payMethods().map((m) => {
           const active = method === m.key
           return (
             <Pressable
@@ -1737,10 +1932,8 @@ function PaymentSheet({
               ) : null}
             </View>
             <View className="flex-1">
-              <Text className="text-sm font-extrabold text-foreground">Tedarikçiye de öde</Text>
-              <Text className="mt-0.5 text-xs text-muted-foreground">
-                Varsayılan tutar bu işteki alış borcudur; müşteri tahsilatı da buna ayarlanır
-              </Text>
+              <Text className="text-sm font-extrabold text-foreground">{t('vehicleDetail.payAlsoSupplier')}</Text>
+              <Text className="mt-0.5 text-xs text-muted-foreground">{t('vehicleDetail.payAlsoSupplierHint')}</Text>
             </View>
             <Truck size={18} color={colors.accent} />
           </Pressable>
@@ -1750,7 +1943,7 @@ function PaymentSheet({
               {jobSuppliers.length > 1 ? (
                 <View className="gap-1.5">
                   <Text className="text-xs font-bold uppercase tracking-wide text-muted-foreground">
-                    Tedarikçi
+                    {t('common.supplier')}
                   </Text>
                   <View className="gap-1.5">
                     {jobSuppliers.map((s) => {
@@ -1773,7 +1966,7 @@ function PaymentSheet({
                             {s.name}
                           </Text>
                           <Text className="text-xs text-muted-foreground">
-                            Bu iş alış borcu: {formatCurrency(s.suggestAmount)}
+                            {t('vehicleDetail.jobDebtHint', { amount: formatCurrency(s.suggestAmount) })}
                           </Text>
                         </Pressable>
                       )
@@ -1785,27 +1978,24 @@ function PaymentSheet({
                   {selectedSupplier.name}
                   <Text className="font-medium text-muted-foreground">
                     {' '}
-                    · bu iş alış borcu {formatCurrency(selectedSupplier.suggestAmount)}
+                    {t('vehicleDetail.thisJobDebt', { amount: formatCurrency(selectedSupplier.suggestAmount) })}
                   </Text>
                 </Text>
               ) : null}
 
               <TextField
-                label="Tedarikçiye ödenen (₺)"
+                label={t('vehicleDetail.supplierPaid')}
                 value={supplierAmount}
                 onChange={handleSupplierAmountChange}
                 inputMode="numeric"
                 placeholder="0"
               />
-              <Text className="text-xs text-muted-foreground">
-                Varsayılan bu işteki alış borcudur. Daha fazla tahsilat almak için üstteki
-                müşteri tutarını artırın; fark işletmede kalır.
-              </Text>
+              <Text className="text-xs text-muted-foreground">{t('vehicleDetail.defaultDebtHint')}</Text>
               <Text className="text-xs font-bold uppercase tracking-wide text-muted-foreground">
-                Ödeme yöntemi
+                {t('vehicleDetail.supplierPayMethod')}
               </Text>
               <View className="flex-row gap-2">
-                {PAY_METHODS.map((m) => {
+                {payMethods().map((m) => {
                   const active = supplierMethod === m.key
                   return (
                     <Pressable
@@ -1850,11 +2040,11 @@ function PaymentSheet({
           <ActivityIndicator color={colors.primaryForeground} />
         ) : (
           <Text className="text-sm font-extrabold text-primary-foreground">
-            {title === 'Ödemeyi Düzenle'
-              ? 'Güncelle'
+            {isEdit
+              ? t('common.update')
               : paySupplierAlso && canOfferSupplier
-                ? 'Tahsilat + Tedarikçi Ödemesi'
-                : 'Kaydet'}
+                ? t('vehicleDetail.payCollectSupplier')
+                : t('common.save')}
           </Text>
         )}
       </Pressable>
@@ -1889,11 +2079,11 @@ function DiscountSheet({
   async function submit() {
     const value = Number(String(amount).replace(',', '.'))
     if (!Number.isFinite(value) || value < 0) {
-      Alert.alert('Geçersiz tutar', 'İskonto 0 veya daha büyük olmalı.')
+      Alert.alert(t('alerts.invalidAmount'), t('vehicleDetail.discountMin'))
       return
     }
     if (value > maxAmount) {
-      Alert.alert('Geçersiz tutar', `İskonto en fazla ${formatCurrency(maxAmount)} olabilir.`)
+      Alert.alert(t('alerts.invalidAmount'), t('vehicleDetail.discountMax', { max: formatCurrency(maxAmount) }))
       return
     }
     setBusy(true)
@@ -1910,11 +2100,11 @@ function DiscountSheet({
     <AppSheet
       visible={visible}
       onClose={onClose}
-      title="İskonto"
-      subtitle={`En fazla: ${formatCurrency(maxAmount)}`}
+      title={t('vehicleDetail.discountTitle')}
+      subtitle={t('vehicleDetail.discountMaxSubtitle', { cap: formatCurrency(maxAmount) })}
     >
       <TextField
-        label="İskonto tutarı (₺)"
+        label={t('vehicleDetail.discountAmount')}
         value={amount}
         onChange={setAmount}
         inputMode="numeric"
@@ -1928,7 +2118,7 @@ function DiscountSheet({
         {busy ? (
           <ActivityIndicator color={colors.primaryForeground} />
         ) : (
-          <Text className="text-sm font-extrabold text-primary-foreground">Kaydet</Text>
+          <Text className="text-sm font-extrabold text-primary-foreground">{t('common.save')}</Text>
         )}
       </Pressable>
       {current > 0 && (
@@ -1946,7 +2136,7 @@ function DiscountSheet({
           disabled={busy}
           className="mt-2 h-11 items-center justify-center rounded-xl bg-secondary"
         >
-          <Text className="text-sm font-bold text-secondary-foreground">İskontoyu kaldır</Text>
+          <Text className="text-sm font-bold text-secondary-foreground">{t('vehicleDetail.removeDiscount')}</Text>
         </Pressable>
       )}
       <SheetCancelButton onPress={onClose} />
@@ -1961,15 +2151,15 @@ function buildIbanShareText(
 ): string {
   const alici = info.accountHolder?.trim() || info.shopName
   const lines = [
-    alici ? `Alıcı: ${alici}` : null,
+    alici ? `${t('vehicleDetail.ibanRecipient')}: ${alici}` : null,
     info.accountHolder?.trim() && info.shopName && info.accountHolder.trim() !== info.shopName
-      ? `Servis: ${info.shopName}`
+      ? `${t('vehicleDetail.ibanShop')}: ${info.shopName}`
       : null,
     info.bankIban ? `IBAN: ${info.bankIban}` : null,
-    info.bankName ? `Banka: ${info.bankName}` : null,
-    `Tutar: ${formatCurrency(amount)}`,
-    `Plaka: ${vehicle.plate}`,
-    `Müşteri: ${vehicle.customer.name}`,
+    info.bankName ? `${t('vehicleDetail.ibanBank')}: ${info.bankName}` : null,
+    `${t('vehicleDetail.ibanAmount')}: ${formatCurrency(amount)}`,
+    t('vehicleDetail.plateLine', { plate: vehicle.plate }),
+    t('vehicleDetail.customerLine', { name: vehicle.customer.name }),
   ]
   return lines.filter(Boolean).join('\n')
 }
@@ -2012,20 +2202,20 @@ function IbanShareSheet({
 
   async function shareText() {
     if (!info?.bankIban) {
-      Alert.alert('IBAN tanımlı değil', 'Servis IBAN bilgisi henüz girilmemiş. Yöneticiye bildirin.')
+      Alert.alert(t('alerts.ibanNotSet'), t('alerts.ibanNotSetBody'))
       return
     }
     const message = buildIbanShareText(info, vehicle, amount)
     try {
       await Share.share({ message })
     } catch {
-      Alert.alert('Paylaşım kullanılamıyor', 'Bu cihazda paylaşım özelliği bulunamadı.')
+      Alert.alert(t('alerts.shareUnavailable'), t('vehicleDetail.shareUnavailableDevice'))
     }
   }
 
   async function shareWhatsApp() {
     if (!info?.bankIban) {
-      Alert.alert('IBAN tanımlı değil', 'Servis IBAN bilgisi henüz girilmemiş. Yöneticiye bildirin.')
+      Alert.alert(t('alerts.ibanNotSet'), t('alerts.ibanNotSetBody'))
       return
     }
     const message = buildIbanShareText(info, vehicle, amount)
@@ -2033,7 +2223,7 @@ function IbanShareSheet({
     const url = `https://wa.me/${phone}?text=${encodeURIComponent(message)}`
     const can = await Linking.canOpenURL(url)
     if (!can) {
-      Alert.alert('WhatsApp açılamadı', 'WhatsApp yüklü değil veya açılamadı.')
+      Alert.alert(t('alerts.whatsappFailed'), t('alerts.whatsappMissing'))
       return
     }
     await Linking.openURL(url)
@@ -2043,8 +2233,8 @@ function IbanShareSheet({
     <AppSheet
       visible={visible}
       onClose={onClose}
-      title="IBAN Paylaş"
-      subtitle={`${vehicle.plate} için havale bilgisi`}
+      title={t('vehicleDetail.ibanShare')}
+      subtitle={t('vehicleDetail.ibanShareSub', { plate: vehicle.plate })}
     >
       {loading ? (
         <View className="items-center py-6">
@@ -2070,7 +2260,7 @@ function IbanShareSheet({
             </View>
           ) : (
             <Text className="mb-3 text-sm text-muted-foreground">
-              Bu servis için IBAN tanımlı değil. Anasayfadan “IBAN Ekle” ile kaydedin.
+              {t('vehicleDetail.ibanMissingHome')}
             </Text>
           )}
           <SheetActionList
@@ -2078,8 +2268,8 @@ function IbanShareSheet({
             actions={[
               {
                 key: 'whatsapp',
-                label: "WhatsApp'tan Paylaş",
-                description: 'Müşteriye IBAN mesajı gönder',
+                label: t('vehicleDetail.shareWhatsapp'),
+                description: t('vehicleDetail.ibanWhatsappDesc'),
                 icon: MessageCircle,
                 tone: 'accent',
                 onPress: () => {
@@ -2088,8 +2278,8 @@ function IbanShareSheet({
               },
               {
                 key: 'share',
-                label: 'Sistem Paylaşımı',
-                description: 'Diğer uygulamalarla gönder',
+                label: t('vehicleDetail.systemShare'),
+                description: t('vehicleDetail.systemShareDesc'),
                 icon: Share2,
                 tone: 'primary',
                 onPress: () => {
@@ -2142,8 +2332,8 @@ function AssignmentModal({
     <AppSheet
       visible={visible}
       onClose={onCancel}
-      title="İşi Kim Yapıyor?"
-      subtitle="İşleme başlamadan önce sorumlu personeli seçin."
+      title={t('vehicleDetail.whoDoesJob')}
+      subtitle={t('vehicleDetail.whoDoesJobSub')}
     >
       <View className="flex-row gap-1 rounded-2xl bg-secondary p-1">
         <Pressable
@@ -2157,7 +2347,7 @@ function AssignmentModal({
               mode === 'list' ? 'text-foreground' : 'text-muted-foreground',
             )}
           >
-            Personelden Seç
+            {t('vehicleDetail.pickFromStaff')}
           </Text>
         </Pressable>
         <Pressable
@@ -2171,7 +2361,7 @@ function AssignmentModal({
               mode === 'manual' ? 'text-foreground' : 'text-muted-foreground',
             )}
           >
-            Manuel Giriş
+            {t('vehicleDetail.manualEntry')}
           </Text>
         </Pressable>
       </View>
@@ -2180,7 +2370,7 @@ function AssignmentModal({
         <ScrollView className="mt-3 max-h-72">
           {staff.length === 0 ? (
             <Text className="px-2 py-4 text-sm text-muted-foreground">
-              Kayıtlı personel bulunamadı.
+              {t('vehicleDetail.noStaff')}
             </Text>
           ) : (
             staff.map((member) => {
@@ -2202,10 +2392,10 @@ function AssignmentModal({
                       )}
                     >
                       {member.fullName}
-                      {member.id === currentUser?.id ? ' (Ben)' : ''}
+                      {member.id === currentUser?.id ? ` (${t('vehicleDetail.selfSuffix')})` : ''}
                     </Text>
                     <Text className="text-xs text-muted-foreground">
-                      {STAFF_ROLE_LABELS[member.role] ?? member.role}
+                      {roleLabel(member.role)}
                     </Text>
                   </View>
                   {active && <Check size={20} color={colors.primary} strokeWidth={2.5} />}
@@ -2220,7 +2410,7 @@ function AssignmentModal({
             label="Ad Soyad"
             value={manualName}
             onChange={setManualName}
-            placeholder="Örn: Kemal Usta"
+            placeholder={t('vehicleDetail.staffPlaceholder')}
           />
         </View>
       )}
@@ -2233,24 +2423,21 @@ function AssignmentModal({
   )
 }
 
-const STAFF_ROLE_LABELS: Record<string, string> = {
-  admin: 'Yönetici',
-  usta: 'Usta',
-  personel: 'Personel',
-}
 
-const FUEL_OPTIONS = [
-  { value: 'benzin', label: 'Benzin' },
-  { value: 'dizel', label: 'Dizel' },
-  { value: 'lpg', label: 'LPG' },
-  { value: 'elektrik', label: 'Elektrik' },
-  { value: 'hibrit', label: 'Hibrit' },
-  { value: 'diger', label: 'Diğer' },
-]
+function fuelOptions() {
+  return [
+    { value: 'benzin', label: fuelOptionLabel('benzin') },
+    { value: 'dizel', label: fuelOptionLabel('dizel') },
+    { value: 'lpg', label: fuelOptionLabel('lpg') },
+    { value: 'elektrik', label: fuelOptionLabel('elektrik') },
+    { value: 'hibrit', label: fuelOptionLabel('hibrit') },
+    { value: 'diger', label: fuelOptionLabel('diger') },
+  ]
+}
 
 function fuelLabel(code: string) {
   const mapped = mapFuel(code || '')
-  return FUEL_OPTIONS.find((o) => o.value === mapped)?.label ?? (code || '-')
+  return fuelOptions().find((o) => o.value === mapped)?.label ?? (code || '-')
 }
 
 function InfoTab({
@@ -2278,6 +2465,10 @@ function InfoTab({
   const [engineNo, setEngineNo] = useState(vehicle.engineNo)
   const [engineVolume, setEngineVolume] = useState(vehicle.engineVolume)
   const [km, setKm] = useState(vehicle.km)
+  const [arrivalDate, setArrivalDate] = useState(() =>
+    vehicle.createdAt ? arrivalFromApi(vehicle.createdAt) : turkeyNowIso(),
+  )
+  const initialArrivalRef = useRef(arrivalDate)
 
   function startEdit() {
     setPlate(vehicle.plate)
@@ -2290,6 +2481,9 @@ function InfoTab({
     setEngineNo(vehicle.engineNo)
     setEngineVolume(vehicle.engineVolume)
     setKm(vehicle.km)
+    const initial = vehicle.createdAt ? arrivalFromApi(vehicle.createdAt) : turkeyNowIso()
+    initialArrivalRef.current = initial
+    setArrivalDate(initial)
     setRuhsatUri(null)
     setEditing(true)
   }
@@ -2301,11 +2495,11 @@ function InfoTab({
 
   async function saveEdit() {
     const missing: string[] = []
-    if (!plate.trim()) missing.push('Plaka')
+    if (!plate.trim()) missing.push(t('vehicleDetail.fillPlate'))
     if (!brand.trim()) missing.push('Marka')
     if (!model.trim()) missing.push('Model')
     if (missing.length > 0) {
-      Alert.alert('Eksik bilgi', `Lütfen zorunlu alanları doldurun: ${missing.join(', ')}`)
+      Alert.alert(t('alerts.missingInfo'), t('vehicleDetail.fillRequiredFields', { fields: missing.join(', ') }))
       return
     }
     setSaving(true)
@@ -2322,6 +2516,8 @@ function InfoTab({
           engineNo,
           engineVolume,
           km,
+          openedAt: openedAtIfChanged(arrivalDate, initialArrivalRef.current),
+          workOrderId: vehicle.workOrderId,
         },
         ruhsatUri ? { ruhsatUri } : undefined,
       )
@@ -2346,7 +2542,7 @@ function InfoTab({
   async function runRescan(source: 'camera' | 'gallery') {
     try {
       if (getCachedEntitlements()?.features.aiRuhsat === false) {
-        Alert.alert('Paket özelliği', 'AI ruhsat okuma bu pakette yok.')
+        Alert.alert(t('alerts.packageFeature'), t('alerts.aiLicenseUnavailable'))
         return
       }
       const perm =
@@ -2355,10 +2551,10 @@ function InfoTab({
           : await ImagePicker.requestMediaLibraryPermissionsAsync()
       if (!perm.granted) {
         Alert.alert(
-          'İzin gerekli',
+          t('alerts.permissionRequired'),
           source === 'camera'
-            ? 'Ruhsatı çekmek için kamera iznini verin.'
-            : 'Ruhsat fotoğrafını seçmek için galeri iznini verin.',
+            ? t('vehicleDetail.permissionCameraBody')
+            : t('vehicleDetail.permissionGalleryBody'),
         )
         return
       }
@@ -2380,7 +2576,7 @@ function InfoTab({
       if (result.canceled) return
       const asset = result.assets?.[0]
       if (!asset?.base64) {
-        Alert.alert('Hata', 'Fotoğraf okunamadı. Lütfen tekrar deneyin.')
+        Alert.alert(t('alerts.errorTitle'), t('alerts.photoUnreadable'))
         return
       }
       setScanning(true)
@@ -2396,15 +2592,12 @@ function InfoTab({
       if (data.engineNo) setEngineNo(data.engineNo)
       if (data.engineVolume) setEngineVolume(data.engineVolume)
       if (!data.plate && !data.brand && !data.model) {
-        Alert.alert(
-          'Bilgi okunamadı',
-          'Ruhsattan bilgi çıkarılamadı. Daha net bir fotoğraf çekin veya bilgileri elle düzeltin.',
-        )
+        Alert.alert(t('alerts.scanUnreadable'), t('vehicleDetail.scanLicensePartial'))
       }
     } catch (e) {
       Alert.alert(
-        'Ruhsat okunamadı',
-        e instanceof Error ? e.message : 'Bilinmeyen bir hata oluştu. Alanları elle düzeltebilirsiniz.',
+        t('vehicleDetail.scanLicenseFailed'),
+        e instanceof Error ? e.message : t('alerts.unknownErrorFields'),
       )
     } finally {
       setScanning(false)
@@ -2412,15 +2605,16 @@ function InfoTab({
   }
 
   const rows = [
-    { label: 'Plaka', value: vehicle.plate },
-    { label: 'Marka / Model', value: `${vehicle.brand} ${vehicle.model}` },
-    { label: 'Model Yılı', value: vehicle.year },
-    { label: 'Renk', value: vehicle.color },
-    { label: 'Yakıt', value: fuelLabel(vehicle.fuel) },
-    { label: 'Kilometre', value: vehicle.km ? `${vehicle.km} km` : '' },
-    { label: 'Şasi No', value: vehicle.chassis, mono: true },
-    { label: 'Motor No', value: vehicle.engineNo, mono: true },
-    { label: 'Motor Hacmi', value: vehicle.engineVolume },
+    { label: t('common.plate'), value: vehicle.plate },
+    { label: t('vehicleDetail.brandModel'), value: `${vehicle.brand} ${vehicle.model}` },
+    { label: t('vehicleDetail.modelYear'), value: vehicle.year },
+    { label: t('common.color'), value: vehicle.color },
+    { label: t('common.fuel'), value: fuelLabel(vehicle.fuel) },
+    { label: t('common.arrivalDate'), value: vehicle.createdAt ? formatDateTime(vehicle.createdAt) : '' },
+    { label: t('common.km'), value: vehicle.km ? `${vehicle.km} km` : '' },
+    { label: t('common.chassis'), value: vehicle.chassis, mono: true },
+    { label: t('common.engineNo'), value: vehicle.engineNo, mono: true },
+    { label: t('common.engineVolume'), value: vehicle.engineVolume },
   ]
 
   return (
@@ -2434,7 +2628,7 @@ function InfoTab({
             <View className="flex-row items-center gap-2">
               <Info size={16} color={colors.primary} />
               <Text className="text-sm font-bold text-muted-foreground">
-                Araç Bilgilerini Düzenle
+                {t('vehicleDetail.editVehicle')}
               </Text>
             </View>
           </View>
@@ -2450,88 +2644,93 @@ function InfoTab({
               <Sparkles size={16} color={colors.primary} />
             )}
             <Text className="text-sm font-bold text-primary">
-              {scanning ? 'Ruhsat okunuyor...' : 'Ruhsatı tekrar oku'}
+              {scanning ? t('vehicleDetail.scanningLicense') : t('vehicleDetail.rescanLicense')}
             </Text>
           </Pressable>
 
           <TextField
-            label="Plaka"
+            label={t('common.plate')}
             value={plate}
             onChange={(v) => setPlate(v.toUpperCase())}
-            placeholder="Örn: 34 ABC 123"
+            placeholder={t('newVehicle.plateEx')}
             required
           />
           <View className="flex-row gap-3">
             <TextField
-              label="Marka"
+              label={t('common.brand')}
               value={brand}
               onChange={setBrand}
-              placeholder="Örn: Toyota"
+              placeholder={t('newVehicle.brandEx')}
               className="flex-1"
               required
             />
             <TextField
-              label="Model"
+              label={t('common.model')}
               value={model}
               onChange={setModel}
-              placeholder="Örn: Corolla"
+              placeholder={t('newVehicle.modelEx')}
               className="flex-1"
               required
             />
           </View>
           <View className="flex-row gap-3">
             <TextField
-              label="Yıl"
+              label={t('common.year')}
               value={year}
               onChange={setYear}
               inputMode="numeric"
-              placeholder="Örn: 2020"
+              placeholder={t('newVehicle.yearEx')}
               className="flex-1"
             />
             <TextField
-              label="Renk"
+              label={t('common.color')}
               value={color}
               onChange={setColor}
-              placeholder="Örn: Beyaz"
+              placeholder={t('newVehicle.colorEx')}
               className="flex-1"
             />
           </View>
+          <ArrivalDateField
+            value={arrivalDate}
+            onChange={setArrivalDate}
+            hint={t('vehicleDetail.arrivalHintEdit')}
+          />
           <View className="flex-row gap-3">
             <SelectField
-              label="Yakıt"
+              label={t('common.fuel')}
               value={fuel}
               onChange={setFuel}
-              options={FUEL_OPTIONS}
+              options={fuelOptions()}
               className="flex-1"
             />
             <TextField
-              label="Kilometre"
+              label={t('common.km')}
               value={km}
               onChange={setKm}
               inputMode="numeric"
-              placeholder="Örn: 120000"
+              placeholder={t('newVehicle.kmEx')}
               className="flex-1"
             />
           </View>
           <TextField
-            label="Şasi No"
+            label={t('common.chassis')}
             value={chassis}
             onChange={(v) => setChassis(v.toUpperCase())}
-            placeholder="Örn: WVWZZZ..."
+            placeholder={t('newVehicle.chassisEx')}
           />
           <View className="flex-row gap-3">
             <TextField
-              label="Motor No"
+              label={t('common.engineNo')}
               value={engineNo}
               onChange={setEngineNo}
-              placeholder="Örn: CXX..."
+              placeholder={t('newVehicle.engineEx')}
               className="flex-1"
             />
             <TextField
-              label="Motor Hacmi"
+              label={t('common.engineVolume')}
               value={engineVolume}
               onChange={setEngineVolume}
-              placeholder="Örn: 1598 cm³"
+              placeholder={t('newVehicle.volumeEx')}
               className="flex-1"
             />
           </View>
@@ -2540,7 +2739,7 @@ function InfoTab({
             <View className="flex-row items-center gap-3">
               <Image source={{ uri: ruhsatUri }} resizeMode="cover" className="h-16 w-16 rounded-xl" />
               <Text className="flex-1 text-xs font-semibold text-muted-foreground">
-                Yeni ruhsat fotoğrafı kayıtla birlikte yüklenecek.
+                {t('vehicleDetail.newLicenseUpload')}
               </Text>
             </View>
           ) : null}
@@ -2556,7 +2755,7 @@ function InfoTab({
             <View className="flex-row items-center gap-2">
               <Info size={16} color={colors.primary} />
               <Text className="text-sm font-bold text-muted-foreground">
-                Araç Bilgileri
+                {t('vehicleDetail.vehicleInfo')}
               </Text>
             </View>
             <Pressable
@@ -2564,7 +2763,7 @@ function InfoTab({
               className="h-9 flex-row items-center justify-center gap-1.5 rounded-lg bg-secondary px-3"
             >
               <Pencil size={14} color={colors.secondaryForeground} />
-              <Text className="text-xs font-bold text-secondary-foreground">Düzenle</Text>
+              <Text className="text-xs font-bold text-secondary-foreground">{t('common.edit')}</Text>
             </Pressable>
           </View>
           <View className="mt-3">
@@ -2594,7 +2793,7 @@ function InfoTab({
       <View className="rounded-2xl border border-border bg-card p-4" style={cardShadow}>
         <View className="flex-row items-center gap-2">
           <Phone size={16} color={colors.primary} />
-          <Text className="text-sm font-bold text-muted-foreground">Müşteri</Text>
+          <Text className="text-sm font-bold text-muted-foreground">{t('common.customer')}</Text>
         </View>
         <Text className="mt-3 text-lg font-extrabold text-foreground">
           {vehicle.customer.name}
@@ -2621,7 +2820,7 @@ function InfoTab({
       </View>
 
       <View className="rounded-2xl border border-border bg-card p-4" style={cardShadow}>
-        <Text className="text-sm font-bold text-muted-foreground">Ruhsat fotoğrafı</Text>
+        <Text className="text-sm font-bold text-muted-foreground">{t('vehicleDetail.licensePhoto')}</Text>
         <PhotoGallery
           workOrderId={vehicle.workOrderId}
           imageType="ruhsat"
@@ -2638,24 +2837,24 @@ function InfoTab({
       <AppSheet
         visible={scanOpen}
         onClose={() => setScanOpen(false)}
-        title="Ruhsatı tekrar oku"
-        subtitle="Yeni fotoğraf çekin veya galeriden seçin. Okunan bilgiler forma doldurulur."
+        title={t('vehicleDetail.rescanTitle')}
+        subtitle={t('vehicleDetail.rescanSub')}
       >
         <SheetActionList
           onClose={() => setScanOpen(false)}
           actions={[
             {
               key: 'camera',
-              label: 'Kamera',
-              description: 'Ruhsatı yeniden çek',
+              label: t('common.camera'),
+              description: t('vehicleDetail.rescanCameraDesc'),
               icon: Camera,
               tone: 'accent',
               onPress: () => void runRescan('camera'),
             },
             {
               key: 'gallery',
-              label: 'Galeri',
-              description: 'Kayıtlı fotoğraftan oku',
+              label: t('common.gallery'),
+              description: t('vehicleDetail.rescanGalleryDesc'),
               icon: ImagePlus,
               tone: 'primary',
               onPress: () => void runRescan('gallery'),
@@ -2670,7 +2869,7 @@ function InfoTab({
 
 const COMPLAINT_CATEGORY_OPTIONS = COMPLAINT_CATEGORY_ORDER.map((value) => ({
   value,
-  label: COMPLAINT_CATEGORY_LABELS[value],
+  label: complaintCategoryLabel(value),
 }))
 
 function groupComplaintsByCategory(complaints: Complaint[]) {
@@ -2683,7 +2882,7 @@ function groupComplaintsByCategory(complaints: Complaint[]) {
   }
   return COMPLAINT_CATEGORY_ORDER.filter((k) => map.has(k)).map((category) => ({
     category,
-    label: COMPLAINT_CATEGORY_LABELS[category],
+    label: complaintCategoryLabel(category),
     items: map.get(category)!,
   }))
 }
@@ -2712,7 +2911,7 @@ function ComplaintTab({
 
   async function save() {
     if (!text.trim()) {
-      Alert.alert('Eksik Bilgi', 'Lütfen şikayet alanını doldurun.')
+      Alert.alert(t('alerts.missingInfoLong'), t('alerts.fillComplaint'))
       return
     }
     const newComplaintId = await onAdd(text.trim(), category)
@@ -2735,7 +2934,7 @@ function ComplaintTab({
 
   async function saveEdit() {
     if (!editText.trim()) {
-      Alert.alert('Eksik Bilgi', 'Lütfen şikayet alanını doldurun.')
+      Alert.alert(t('alerts.missingInfoLong'), t('alerts.fillComplaint'))
       return
     }
     if (editingId) {
@@ -2756,7 +2955,7 @@ function ComplaintTab({
   return (
     <View className="flex flex-col gap-3">
       {vehicle.complaints.length === 0 && !open && (
-        <EmptyState icon={MessageSquareWarning} text="Henüz şikayet / istek eklenmedi." />
+        <EmptyState icon={MessageSquareWarning} text={t('vehicleDetail.noComplaints')} />
       )}
 
       {groups.map((g) => (
@@ -2766,7 +2965,7 @@ function ComplaintTab({
               {g.label}
             </Text>
             <Text className="text-xs font-semibold text-muted-foreground">
-              {g.items.length} kayıt
+              {t('common.records', { n: g.items.length })}
             </Text>
           </View>
           {g.items.map((c) =>
@@ -2777,14 +2976,14 @@ function ComplaintTab({
                 style={cardShadow}
               >
                 <SelectField
-                  label="Kategori"
+                  label={t('common.category')}
                   value={editCategory}
                   onChange={(v) => setEditCategory(v as ComplaintCategory)}
                   options={COMPLAINT_CATEGORY_OPTIONS}
                 />
                 <View className="mt-3">
                   <TextArea
-                    label="Şikayet / İstek"
+                    label={t('vehicleDetail.complaintRequest')}
                     value={editText}
                     onChange={setEditText}
                     rows={4}
@@ -2792,7 +2991,7 @@ function ComplaintTab({
                 </View>
                 <View className="mt-3">
                   <Text className="mb-2 text-xs font-bold uppercase tracking-wide text-muted-foreground">
-                    Fotoğraflar
+                    {t('common.photos')}
                   </Text>
                   <PhotoGallery
                     workOrderId={vehicle.workOrderId}
@@ -2825,7 +3024,7 @@ function ComplaintTab({
                 className="flex-row items-center gap-3 rounded-2xl border-2 border-destructive/40 bg-destructive/5 p-3"
               >
                 <View className="flex-1 pl-1">
-                  <Text className="text-sm font-bold text-foreground">Silinsin mi?</Text>
+                  <Text className="text-sm font-bold text-foreground">{t('vehicleDetail.deleteProductTitle')}</Text>
                   <Text className="mt-0.5 text-xs text-muted-foreground" numberOfLines={2}>
                     {c.text}
                   </Text>
@@ -2838,7 +3037,7 @@ function ComplaintTab({
                   className="h-11 flex-row items-center justify-center gap-1.5 rounded-xl bg-destructive px-4"
                 >
                   <Trash2 size={16} color={colors.destructiveForeground} />
-                  <Text className="text-sm font-bold text-destructive-foreground">Sil</Text>
+                  <Text className="text-sm font-bold text-destructive-foreground">{t('common.delete')}</Text>
                 </Pressable>
                 <Pressable
                   onPress={() => setConfirmDeleteId(null)}
@@ -2859,7 +3058,7 @@ function ComplaintTab({
                   </View>
                   <View className="flex-1">
                     <Text className="text-[11px] font-bold uppercase tracking-wide text-accent">
-                      {COMPLAINT_CATEGORY_LABELS[c.category] ?? 'Diğer'}
+                      {complaintCategoryLabel(c.category)}
                     </Text>
                     <Text className="mt-1 text-sm font-medium leading-relaxed text-foreground">
                       {c.text}
@@ -2900,25 +3099,25 @@ function ComplaintTab({
       <PhotoGallery
         workOrderId={vehicle.workOrderId}
         imageType="hasar"
-        heading="Diğer Fotoğraflar"
+        heading={t('vehicleDetail.otherPhotos')}
         refreshKey={photosVersion}
       />
 
       {open ? (
         <View className="rounded-2xl border border-border bg-card p-4" style={cardShadow}>
           <SelectField
-            label="Kategori"
+            label={t('common.category')}
             value={category}
             onChange={(v) => setCategory(v as ComplaintCategory)}
             options={COMPLAINT_CATEGORY_OPTIONS}
           />
           <View className="mt-3">
             <TextArea
-              label="Yeni Şikayet / İstek"
+              label={t('vehicleDetail.newComplaint')}
               value={text}
               onChange={setText}
               rows={4}
-              placeholder="Müşterinin belirttiği arıza veya talebi..."
+              placeholder={t('vehicleDetail.complaintPlaceholder')}
             />
           </View>
           <PhotoPicker uri={photoUri} onPick={setPhotoUri} onClear={() => setPhotoUri(null)} />
@@ -2936,7 +3135,7 @@ function ComplaintTab({
         </View>
       ) : (
         editingId === null && (
-          <AddButton label="Şikayet / İstek Ekle" onPress={() => setOpen(true)} />
+          <AddButton label={t('vehicleDetail.addComplaint')} onPress={() => setOpen(true)} />
         )
       )}
     </View>
@@ -2946,12 +3145,14 @@ function ComplaintTab({
 function ServiceTab({
   vehicle,
   catalog,
+  categories = [],
   onAdd,
   onUpdate,
   onDelete,
 }: {
   vehicle: Vehicle
   catalog: ServiceCatalogItem[]
+  categories?: ServiceCategory[]
   onAdd: (s: Omit<ServiceItem, 'id'>, force?: boolean) => Promise<string | undefined>
   onUpdate: (id: string, s: Omit<ServiceItem, 'id'>) => void
   onDelete: (id: string) => void
@@ -2961,12 +3162,14 @@ function ServiceTab({
   const [confirmId, setConfirmId] = useState<string | null>(null)
   const [title, setTitle] = useState('')
   const [price, setPrice] = useState('')
+  const [catalogId, setCatalogId] = useState<string | undefined>()
   const [photoUri, setPhotoUri] = useState<string | null>(null)
   const [photosVersion, setPhotosVersion] = useState(0)
 
   function reset() {
     setTitle('')
     setPrice('')
+    setCatalogId(undefined)
     setPhotoUri(null)
     setOpen(false)
     setEditingId(null)
@@ -2976,6 +3179,7 @@ function ServiceTab({
     setEditingId(null)
     setTitle('')
     setPrice('')
+    setCatalogId(undefined)
     setPhotoUri(null)
     setOpen(true)
   }
@@ -2985,15 +3189,21 @@ function ServiceTab({
     setEditingId(s.id)
     setTitle(s.title)
     setPrice(String(s.price))
+    setCatalogId(s.catalogId)
+    setPhotoUri(null)
   }
 
   async function commit(priceNum: number, force = false) {
-    const data = { title: title.trim(), price: priceNum }
+    const data = { title: title.trim(), price: priceNum, catalogId }
     try {
+      const pendingPhoto = photoUri
       if (editingId) {
         onUpdate(editingId, data)
+        const uploaded = await attachPhotoAfterSave(vehicle.workOrderId, pendingPhoto, 'diger', {
+          serviceId: editingId,
+        })
+        if (uploaded && pendingPhoto) setPhotosVersion((v) => v + 1)
       } else {
-        const pendingPhoto = photoUri
         const newServiceId = await onAdd(data, force)
         const uploaded = await attachPhotoAfterSave(vehicle.workOrderId, pendingPhoto, 'diger', {
           serviceId: newServiceId,
@@ -3003,9 +3213,9 @@ function ServiceTab({
       reset()
     } catch (e) {
       if (!force && e instanceof WorkOrderCompletedError) {
-        Alert.alert('Bu iş tamamlandı', 'Bu işe ürün/işlem eklemek istediğinize emin misiniz?', [
-          { text: 'İptal', style: 'cancel' },
-          { text: 'Evet, Ekle', onPress: () => commit(priceNum, true) },
+        Alert.alert(t('alerts.jobCompleted'), t('alerts.jobCompletedAddBody'), [
+          { text: t('common.cancelAlt'), style: 'cancel' },
+          { text: t('common.yesAdd'), onPress: () => commit(priceNum, true) },
         ])
       } else {
         showError(e)
@@ -3015,14 +3225,14 @@ function ServiceTab({
 
   function save() {
     if (!title.trim()) {
-      Alert.alert('Eksik Bilgi', 'Lütfen işlem adı alanını doldurun.')
+      Alert.alert(t('alerts.missingInfoLong'), t('alerts.fillServiceName'))
       return
     }
     const priceNum = Number(price) || 0
     if (priceNum === 0) {
-      Alert.alert('Fiyat girilmedi', 'Fiyat girmeden kaydetmek istediğinize emin misiniz?', [
-        { text: 'İptal', style: 'cancel' },
-        { text: 'Evet, Kaydet', onPress: () => commit(priceNum) },
+      Alert.alert(t('alerts.priceNotEntered'), t('alerts.priceNotEnteredBody'), [
+        { text: t('common.cancelAlt'), style: 'cancel' },
+        { text: t('common.yesSave'), onPress: () => commit(priceNum) },
       ])
       return
     }
@@ -3033,13 +3243,15 @@ function ServiceTab({
     <>
       <ServiceSuggestions
         catalog={catalog}
+        categories={categories}
         onPick={(s) => {
           setTitle(s.name)
           setPrice(String(s.price))
+          setCatalogId(s.id)
         }}
       />
-      <TextField label="Yapılan İşlem" value={title} onChange={setTitle} placeholder="Örn: Yağ değişimi" />
-      <TextField label="İşçilik Ücreti (₺)" value={price} onChange={setPrice} inputMode="numeric" placeholder="0" />
+      <TextField label={t('vehicleDetail.serviceDone')} value={title} onChange={setTitle} placeholder={t('vehicleDetail.servicePlaceholder')} />
+      <TextField label={t('vehicleDetail.laborPriceLabel')} value={price} onChange={setPrice} inputMode="numeric" placeholder="0" />
       <PhotoPicker uri={photoUri} onPick={setPhotoUri} onClear={() => setPhotoUri(null)} />
     </>
   )
@@ -3047,7 +3259,7 @@ function ServiceTab({
   return (
     <View className="flex flex-col gap-3">
       {vehicle.services.length === 0 && !open && (
-        <EmptyState icon={Wrench} text="Henüz işlem eklenmedi." />
+        <EmptyState icon={Wrench} text={t('vehicleDetail.noServices')} />
       )}
 
       {vehicle.services.map((s) =>
@@ -3082,7 +3294,7 @@ function ServiceTab({
       <PhotoGallery
         workOrderId={vehicle.workOrderId}
         imageType="diger"
-        heading="İşlem fotoğrafları"
+        heading={t('vehicleDetail.servicePhotos')}
         showAllOfType
         refreshKey={photosVersion}
       />
@@ -3090,7 +3302,7 @@ function ServiceTab({
       {open ? (
         <ItemForm onSave={save} onCancel={reset} fields={fields} />
       ) : (
-        editingId === null && <AddButton label="İşlem Ekle" onPress={startAdd} />
+        editingId === null && <AddButton label={t('vehicleDetail.addService')} onPress={startAdd} />
       )}
     </View>
   )
@@ -3294,7 +3506,7 @@ function ProductTab({
 
   async function pickAndScanPdf() {
     if (!supplierId) {
-      Alert.alert('Tedarikçi', 'Önce tedarikçi seçin.')
+      Alert.alert(t('common.supplier'), t('alerts.pickSupplier'))
       return
     }
     try {
@@ -3310,7 +3522,7 @@ function ProductTab({
       const base64 = await readUriAsBase64(asset.uri)
       const result = await scanInvoiceApi(base64, asset.mimeType ?? 'application/pdf')
       if (!result.lines.length) {
-        Alert.alert('PDF', 'PDF’den ürün satırı okunamadı.')
+        Alert.alert(t('vehicleDetail.pdfAlertTitle'), t('vehicleDetail.pdfNoLines'))
         return
       }
       const mapped: PdfEditLine[] = result.lines.map((l) => {
@@ -3414,7 +3626,7 @@ function ProductTab({
     if (!supplierId) return
     const toSave = pdfLines.filter((l) => l.selected && l.name.trim().length >= 2)
     if (toSave.length === 0) {
-      Alert.alert('Satır yok', 'En az bir ürün seçin / ad girin.')
+      Alert.alert(t('supplierImport.noRows'), t('vehicleDetail.noLinesPick'))
       return
     }
     setPdfSaving(true)
@@ -3455,9 +3667,9 @@ function ProductTab({
       setPdfOpen(true)
       setOpen(true)
       if (!force && e instanceof WorkOrderCompletedError) {
-        Alert.alert('Bu iş tamamlandı', 'Bu işe ürün eklemek istediğinize emin misiniz?', [
-          { text: 'İptal', style: 'cancel' },
-          { text: 'Evet, Ekle', onPress: () => void savePdfLines(true) },
+        Alert.alert(t('alerts.jobCompleted'), t('vehicleDetail.completedAddProductConfirm'), [
+          { text: t('common.cancelAlt'), style: 'cancel' },
+          { text: t('common.yesAdd'), onPress: () => void savePdfLines(true) },
         ])
       } else {
         showError(e)
@@ -3498,9 +3710,9 @@ function ProductTab({
       reset()
     } catch (e) {
       if (!force && e instanceof WorkOrderCompletedError) {
-        Alert.alert('Bu iş tamamlandı', 'Bu işe ürün/işlem eklemek istediğinize emin misiniz?', [
-          { text: 'İptal', style: 'cancel' },
-          { text: 'Evet, Ekle', onPress: () => commit(priceNum, true) },
+        Alert.alert(t('alerts.jobCompleted'), t('alerts.jobCompletedAddBody'), [
+          { text: t('common.cancelAlt'), style: 'cancel' },
+          { text: t('common.yesAdd'), onPress: () => commit(priceNum, true) },
         ])
       } else {
         showError(e)
@@ -3510,18 +3722,18 @@ function ProductTab({
 
   function save() {
     if (!name.trim()) {
-      Alert.alert('Eksik Bilgi', 'Lütfen ürün/parça adı alanını doldurun.')
+      Alert.alert(t('alerts.missingInfoLong'), t('vehicleDetail.fillProductName'))
       return
     }
     if (source === 'disaridan' && !supplierId) {
-      Alert.alert('Tedarikçi seçin', 'Dışarıdan alım için önce tedarikçi seçin, sonra kaydedin.')
+      Alert.alert(t('vehicleDetail.pickSupplierTitle'), t('vehicleDetail.pickSupplierForExternal'))
       return
     }
     const priceNum = Number(price) || 0
     if (priceNum === 0) {
-      Alert.alert('Fiyat girilmedi', 'Fiyat girmeden kaydetmek istediğinize emin misiniz?', [
-        { text: 'İptal', style: 'cancel' },
-        { text: 'Evet, Kaydet', onPress: () => commit(priceNum) },
+      Alert.alert(t('alerts.priceNotEntered'), t('alerts.priceNotEnteredBody'), [
+        { text: t('common.cancelAlt'), style: 'cancel' },
+        { text: t('common.yesSave'), onPress: () => commit(priceNum) },
       ])
       return
     }
@@ -3552,7 +3764,7 @@ function ProductTab({
               source === 'stok' ? 'text-foreground' : 'text-muted-foreground',
             )}
           >
-            Stoktan Kullanıldı
+            {t('vehicleDetail.productSourceStock')}
           </Text>
         </Pressable>
         <Pressable
@@ -3571,17 +3783,16 @@ function ProductTab({
               source === 'disaridan' ? 'text-foreground' : 'text-muted-foreground',
             )}
           >
-            Dışarıdan Alındı
+            {t('vehicleDetail.productSourceExternal')}
           </Text>
         </Pressable>
       </View>
 
       {source === 'disaridan' ? (
         <View className="rounded-xl border border-accent/30 bg-accent/10 px-3 py-2.5">
-          <Text className="text-xs font-bold text-accent">İki ayrı para akışı</Text>
+          <Text className="text-xs font-bold text-accent">{t('vehicleDetail.twoCashFlowsTitle')}</Text>
           <Text className="mt-1 text-[11px] leading-4 text-muted-foreground">
-            · Alış → tedarikçi carisine borç yazılır (siz tedarikçiye ödersiniz).{'\n'}
-            · Satış → müşteri iş emri tutarına eklenir (müşteriden tahsil edersiniz).
+            {t('vehicleDetail.twoCashFlowsBody')}
           </Text>
         </View>
       ) : null}
@@ -3630,34 +3841,34 @@ function ProductTab({
                 ) : (
                   <>
                     <FileText size={18} color={colors.primary} />
-                    <Text className="text-sm font-extrabold text-primary">PDF’den Ekle</Text>
+                    <Text className="text-sm font-extrabold text-primary">{t('vehicleDetail.pdfAddFromPdf')}</Text>
                   </>
                 )}
               </Pressable>
               {!supplierId ? (
                 <Text className="text-xs text-muted-foreground">
-                  PDF okumak için önce tedarikçi seçin.
+                  {t('vehicleDetail.pdfNeedSupplier')}
                 </Text>
               ) : null}
             </>
           ) : (
             <Text className="text-xs text-muted-foreground">
-              AI ürün / fatura okuma yalnızca Kurumsal pakette vardır.
+              {t('vehicleDetail.aiInvoiceOnlyEnterprise')}
             </Text>
           )}
         </>
       )}
 
       <TextField
-        label="Ürün Kodu (isteğe bağlı)"
+        label={t('vehicleDetail.productCodeOptional')}
         value={productCode}
         onChange={handleProductCodeChange}
-        placeholder="Örn. APS 14"
+        placeholder={t('vehicleDetail.productCodePh')}
       />
       {codeHits.length > 0 ? (
         <View className="overflow-hidden rounded-xl border border-primary/25 bg-primary/5">
           <Text className="px-3 pt-2 text-[11px] font-bold text-primary">
-            Stokta bu koda yakın ürün — dokunarak seç
+            {t('vehicleDetail.codeNearMatch')}
           </Text>
           {codeHits.map((s, idx) => (
             <Pressable
@@ -3682,15 +3893,15 @@ function ProductTab({
         </View>
       ) : null}
       <TextField
-        label="Ürün / Parça Adı"
+        label={t('vehicleDetail.productPartName')}
         value={name}
         onChange={handleNameChange}
-        placeholder="Örn: Motor yağı 5W-30"
+        placeholder={t('vehicleDetail.productNamePh')}
         required
       />
       <View className="flex-row gap-3">
         <TextField
-          label="Adet"
+          label={t('vehicleDetail.qtyLabel')}
           value={qty}
           onChange={setQty}
           inputMode="numeric"
@@ -3699,7 +3910,7 @@ function ProductTab({
         />
         {source === 'disaridan' ? (
           <TextField
-            label="Alış (tedarikçiye) ₺"
+            label={t('vehicleDetail.purchaseSupplier')}
             value={purchasePrice}
             onChange={handlePurchaseChange}
             inputMode="numeric"
@@ -3708,7 +3919,7 @@ function ProductTab({
           />
         ) : (
           <TextField
-            label="Birim Fiyat (₺)"
+            label={t('vehicleDetail.unitPrice')}
             value={price}
             onChange={handlePriceChange}
             inputMode="numeric"
@@ -3720,17 +3931,18 @@ function ProductTab({
       {source === 'disaridan' && (
         <>
           <TextField
-            label="Satış (müşteriye) ₺"
+            label={t('vehicleDetail.saleCustomer')}
             value={price}
             onChange={handlePriceChange}
             inputMode="numeric"
-            placeholder="Alış ile aynı (değiştirilebilir)"
+            placeholder={t('vehicleDetail.salePhSamePurchase')}
           />
           {!!purchasePrice && !!qty && (
             <Text className="text-[11px] text-muted-foreground">
-              Cariye borç: {formatCurrency((Number(purchasePrice) || 0) * (Number(qty) || 1))} ·
-              Müşteriye satış:{' '}
-              {formatCurrency((Number(price) || 0) * (Number(qty) || 1))}
+              {t('vehicleDetail.extPriceHint', {
+                debt: formatCurrency((Number(purchasePrice) || 0) * (Number(qty) || 1)),
+                sale: formatCurrency((Number(price) || 0) * (Number(qty) || 1)),
+              })}
             </Text>
           )}
         </>
@@ -3743,7 +3955,7 @@ function ProductTab({
   return (
     <View className="flex flex-col gap-3">
       {vehicle.products.length === 0 && !open && (
-        <EmptyState icon={Package} text="Henüz ürün/parça eklenmedi." />
+        <EmptyState icon={Package} text={t('vehicleDetail.noProducts')} />
       )}
 
       {vehicle.products.map((p) =>
@@ -3773,7 +3985,7 @@ function ProductTab({
                 ? () =>
                     setPaySupplier({
                       id: p.supplierId!,
-                      name: p.supplierName ?? 'Tedarikçi',
+                      name: p.supplierName ?? t('vehicleDetail.supplierDefault'),
                       suggestAmount: (p.purchasePrice ?? 0) * p.quantity,
                     })
                 : undefined
@@ -3791,17 +4003,17 @@ function ProductTab({
       {open ? (
         <ItemForm onSave={save} onCancel={reset} fields={formFields} disabled={!canSave} />
       ) : (
-        editingId === null && <AddButton label="Ürün Ekle" onPress={startAdd} />
+        editingId === null && <AddButton label={t('vehicleDetail.addProduct')} onPress={startAdd} />
       )}
 
       <AppSheet
         visible={pdfOpen}
         onClose={() => !pdfSaving && setPdfOpen(false)}
-        title="PDF’den ürün ekle"
+        title={t('vehicleDetail.pdfAddProduct')}
         subtitle={
           supplierName
-            ? `${supplierName} · seçili satırlar iş emrine ve cariye yazılır`
-            : 'Seçili satırlar iş emrine eklenir'
+            ? t('vehicleDetail.pdfSheetSubWithSupplier', { name: supplierName })
+            : t('vehicleDetail.pdfSheetSubLinesOnly')
         }
         footer={
           <>
@@ -3814,7 +4026,7 @@ function ProductTab({
                 <ActivityIndicator color={colors.primaryForeground} />
               ) : (
                 <Text className="text-sm font-extrabold text-primary-foreground">
-                  Seçilenleri Ekle
+                  {t('vehicleDetail.pdfAddSelected')}
                 </Text>
               )}
             </Pressable>
@@ -3842,7 +4054,7 @@ function ProductTab({
                       <Check size={12} color={colors.primaryForeground} strokeWidth={3} />
                     )}
                   </View>
-                  <Text className="text-sm font-bold text-foreground">Satır {index + 1}</Text>
+                  <Text className="text-sm font-bold text-foreground">{t('vehicleDetail.rowLabel', { n: index + 1 })}</Text>
                 </Pressable>
                 <PdfCodeFields
                   rawCode={l.match?.rawCode || l.code || ''}
@@ -3866,10 +4078,10 @@ function ProductTab({
                   }}
                 />
                 <TextField
-                  label="Ürün adı"
+                  label={t('vehicleDetail.productNameShort')}
                   value={l.name}
                   onChange={(v) => updatePdfLine(l.id, { name: v })}
-                  placeholder="Parça adı"
+                  placeholder={t('vehicleDetail.partNamePh')}
                 />
                 {l.match ? (
                   <MatchBadge
@@ -3883,7 +4095,7 @@ function ProductTab({
                 ) : null}
                 <View className="mt-2 flex-row gap-2">
                   <TextField
-                    label="Adet"
+                    label={t('vehicleDetail.qtyLabel')}
                     value={String(l.quantity)}
                     onChange={(v) =>
                       updatePdfLine(l.id, {
@@ -3894,7 +4106,7 @@ function ProductTab({
                     className="flex-1"
                   />
                   <TextField
-                    label="Alış"
+                    label={t('supplierImport.purchase')}
                     value={l.unitPrice ? String(l.unitPrice) : ''}
                     onChange={(v) => {
                       const unitPrice = Number(v.replace(',', '.')) || 0
@@ -3910,7 +4122,7 @@ function ProductTab({
                     className="flex-1"
                   />
                   <TextField
-                    label="Satış"
+                    label={t('supplierImport.sale')}
                     value={l.salePrice ? String(l.salePrice) : ''}
                     onChange={(v) =>
                       updatePdfLine(l.id, { salePrice: Number(v.replace(',', '.')) || 0 })
@@ -3971,7 +4183,7 @@ function SupplierPayFromJobSheet({
     if (!target) return
     const value = Number(String(amount).replace(',', '.'))
     if (!Number.isFinite(value) || value <= 0) {
-      Alert.alert('Geçersiz tutar', '0\'dan büyük bir tutar girin.')
+      Alert.alert(t('alerts.invalidAmount'), t('vehicleDetail.amountOverZero'))
       return
     }
     setBusy(true)
@@ -3984,8 +4196,8 @@ function SupplierPayFromJobSheet({
       )
       setBalance(ledger.supplier.balance)
       Alert.alert(
-        'Tedarikçiye ödeme kaydedildi',
-        `Yeni bakiye: ${formatCurrency(ledger.supplier.balance)}`,
+        t('vehicleDetail.supplierPayOk'),
+        t('vehicleDetail.supplierPayBalance', { balance: formatCurrency(ledger.supplier.balance) }),
       )
       onClose()
     } catch (e) {
@@ -3999,35 +4211,35 @@ function SupplierPayFromJobSheet({
     <AppSheet
       visible={!!target}
       onClose={onClose}
-      title="Tedarikçiye ödeme"
+      title={t('vehicleDetail.supplierPaySheetTitle')}
       subtitle={
-        target
-          ? `${target.name}${balance != null ? ` · Güncel borç ${formatCurrency(balance)}` : ''}`
-          : undefined
+        target && balance != null
+          ? t('vehicleDetail.supplierPaySheetSub', {
+              name: target.name,
+              balance: formatCurrency(balance),
+            })
+          : target?.name
       }
     >
       <View className="mb-3 rounded-xl border border-border bg-secondary/60 px-3 py-2.5">
-        <Text className="text-xs text-muted-foreground">
-          Bu ödeme tedarikçi carisini düşürür. Müşteriden aldığınız para ayrıdır — üstteki
-          “Müşteriden Tahsilat” ile kaydedilir.
-        </Text>
+        <Text className="text-xs text-muted-foreground">{t('vehicleDetail.supplierPayInfo')}</Text>
       </View>
       <TextField
-        label="Ödeme tutarı (₺)"
+        label={t('vehicleDetail.supplierPayAmountLabel')}
         value={amount}
         onChange={setAmount}
         inputMode="numeric"
         placeholder="0"
       />
       <Text className="mb-2 mt-3 text-xs font-bold uppercase tracking-wide text-muted-foreground">
-        Yöntem
+        {t('common.method')}
       </Text>
       <View className="flex-row gap-2">
         {(
           [
-            { key: 'nakit' as const, label: 'Nakit' },
-            { key: 'kart' as const, label: 'Kart' },
-            { key: 'havale' as const, label: 'Havale' },
+            { key: 'nakit' as const, label: payMethodLabel('nakit') },
+            { key: 'kart' as const, label: payMethodLabel('kart') },
+            { key: 'havale' as const, label: payMethodLabel('havale') },
           ] as const
         ).map((m) => {
           const active = method === m.key
@@ -4060,7 +4272,7 @@ function SupplierPayFromJobSheet({
         {busy ? (
           <ActivityIndicator color={colors.accentForeground} />
         ) : (
-          <Text className="text-sm font-extrabold text-accent-foreground">Ödemeyi Kaydet</Text>
+          <Text className="text-sm font-extrabold text-accent-foreground">{t('vehicleDetail.saveSupplierPay')}</Text>
         )}
       </Pressable>
       <SheetCancelButton onPress={onClose} />
@@ -4094,7 +4306,7 @@ function StockCatalogPicker({ onPick }: { onPick: (s: StockProductLite) => void 
 
   return (
     <View className="flex flex-col gap-1.5">
-      <Text className="text-sm font-semibold text-muted-foreground">Stok Ürünü Ara</Text>
+      <Text className="text-sm font-semibold text-muted-foreground">{t('vehicleDetail.stockProductSearch')}</Text>
       <View className="flex-row items-center gap-2 rounded-xl border border-border bg-card px-4">
         <Search size={18} color={colors.mutedForeground} />
         <TextInput
@@ -4103,7 +4315,7 @@ function StockCatalogPicker({ onPick }: { onPick: (s: StockProductLite) => void 
             setQuery(v)
             setPickedName(null)
           }}
-          placeholder="Ürün adı veya kodu ara"
+          placeholder={t('vehicleDetail.stockProductSearchPh')}
           placeholderTextColor={withAlpha(colors.mutedForeground, 0.6)}
           className="h-12 flex-1 text-sm font-medium text-foreground"
         />
@@ -4143,7 +4355,10 @@ function StockCatalogPicker({ onPick }: { onPick: (s: StockProductLite) => void 
                 </View>
               </View>
               <Text className="text-xs font-bold text-muted-foreground">
-                {formatCurrency(s.price)} · {s.quantity} adet
+                {t('vehicleDetail.stockListQty', {
+                  price: formatCurrency(s.price),
+                  qty: s.quantity,
+                })}
               </Text>
             </Pressable>
           ))}
@@ -4151,13 +4366,13 @@ function StockCatalogPicker({ onPick }: { onPick: (s: StockProductLite) => void 
       )}
       {!loading && query.trim().length > 0 && results.length === 0 && !pickedName && (
         <Text className="px-1 text-xs text-muted-foreground">
-          Katalogda bulunamadı. Aşağıya elle girebilirsin.
+          {t('vehicleDetail.stockCatalogMiss')}
         </Text>
       )}
       {pickedName && (
         <View className="flex-row items-center gap-1.5 self-start rounded-full bg-primary/10 px-3 py-1.5">
           <Check size={12} color={colors.primary} />
-          <Text className="text-xs font-bold text-primary">{pickedName} seçildi</Text>
+          <Text className="text-xs font-bold text-primary">{t('vehicleDetail.stockPicked', { name: pickedName })}</Text>
         </View>
       )}
     </View>
@@ -4216,10 +4431,10 @@ function SupplierPicker({
   if (quickAdd) {
     return (
       <View className="rounded-xl border border-border bg-card p-3">
-        <Text className="mb-2 text-xs font-bold text-muted-foreground">Yeni Tedarikçi</Text>
+        <Text className="mb-2 text-xs font-bold text-muted-foreground">{t('vehicleDetail.newSupplierQuick')}</Text>
         <View className="flex flex-col gap-2">
-          <TextField label="Tedarikçi Adı" value={newName} onChange={setNewName} placeholder="Örn: Bosch Yetkili Bayi" />
-          <TextField label="Telefon (isteğe bağlı)" value={newPhone} onChange={setNewPhone} inputMode="tel" placeholder="05XX XXX XX XX" />
+          <TextField label={t('customers.supplierNameLabel')} value={newName} onChange={setNewName} placeholder={t('vehicleDetail.supplierNamePh')} />
+          <TextField label={t('vehicleDetail.phoneOptional')} value={newPhone} onChange={setNewPhone} inputMode="tel" placeholder={t('vehicleDetail.phonePhTr')} />
           <View className="flex-row gap-2">
             <SaveButton onPress={handleQuickAdd} />
             <CancelButton onPress={() => setQuickAdd(false)} />
@@ -4231,7 +4446,7 @@ function SupplierPicker({
 
   return (
     <View className="flex flex-col gap-1.5">
-      <Text className="text-sm font-semibold text-muted-foreground">Tedarikçi (cari)</Text>
+      <Text className="text-sm font-semibold text-muted-foreground">{t('vehicleDetail.supplierLedgerLabel')}</Text>
       {selectedId ? (
         <View className="flex-row items-center justify-between rounded-xl border-2 border-primary bg-primary/5 px-4 py-3">
           <View className="min-w-0 flex-1 flex-row items-center gap-2">
@@ -4251,7 +4466,7 @@ function SupplierPicker({
             <TextInput
               value={query}
               onChangeText={setQuery}
-              placeholder="Tedarikçi ara"
+              placeholder={t('vehicleDetail.supplierSearchPh')}
               placeholderTextColor={withAlpha(colors.mutedForeground, 0.6)}
               className="h-12 flex-1 text-sm font-medium text-foreground"
             />
@@ -4284,7 +4499,9 @@ function SupplierPicker({
                       s.balance > 0 ? 'text-destructive' : 'text-muted-foreground',
                     )}
                   >
-                    {s.balance > 0 ? `Borç ${formatCurrency(s.balance)}` : 'Borç yok'}
+                    {s.balance > 0
+                      ? t('vehicleDetail.debtAmount', { amount: formatCurrency(s.balance) })
+                      : t('vehicleDetail.noDebtShort')}
                   </Text>
                 </Pressable>
               ))}
@@ -4298,7 +4515,7 @@ function SupplierPicker({
             className="flex-row items-center gap-1.5 self-start rounded-lg px-1 py-1.5"
           >
             <Plus size={14} color={colors.primary} />
-            <Text className="text-xs font-bold text-primary">Yeni Tedarikçi</Text>
+            <Text className="text-xs font-bold text-primary">{t('vehicleDetail.newSupplierQuick')}</Text>
           </Pressable>
         </>
       )}
@@ -4341,12 +4558,10 @@ function ProductRow({
     return (
       <View className="flex-row items-center gap-3 rounded-2xl border-2 border-destructive/40 bg-destructive/5 p-3">
         <View className="flex-1 pl-1">
-          <Text className="text-sm font-bold text-foreground">Silinsin mi?</Text>
+          <Text className="text-sm font-bold text-foreground">{t('vehicleDetail.deleteProductTitle')}</Text>
           <Text className="mt-0.5 text-xs text-muted-foreground" numberOfLines={2}>
             {product.name}
-            {isExternal
-              ? ' — tedarikçi carisindeki alış kaydı da etkilenir.'
-              : ''}
+            {isExternal ? t('vehicleDetail.deleteProductExtHint') : ''}
           </Text>
         </View>
         <Pressable
@@ -4354,7 +4569,7 @@ function ProductRow({
           className="h-11 flex-row items-center justify-center gap-1.5 rounded-xl bg-destructive px-4"
         >
           <Trash2 size={16} color={colors.destructiveForeground} />
-          <Text className="text-sm font-bold text-destructive-foreground">Sil</Text>
+          <Text className="text-sm font-bold text-destructive-foreground">{t('common.delete')}</Text>
         </Pressable>
         <Pressable
           onPress={onCancelDelete}
@@ -4369,11 +4584,13 @@ function ProductRow({
   if (returnConfirming) {
     return (
       <View className="rounded-2xl border-2 border-accent/40 bg-accent/5 p-3">
-        <Text className="text-sm font-bold text-foreground">Tedarikçiye iade edilsin mi?</Text>
+        <Text className="text-sm font-bold text-foreground">{t('vehicleDetail.returnToSupplierTitle')}</Text>
         <Text className="mt-1 text-xs leading-4 text-muted-foreground">
-          {product.name}
-          {'\n'}· Müşteri iş emrinden satış tutarı düşer ({formatCurrency(saleTotal)})
-          {'\n'}· Tedarikçi borcu alış tutarı kadar azalır ({formatCurrency(purchaseTotal)})
+          {t('vehicleDetail.returnToSupplierBody', {
+            name: product.name,
+            sale: formatCurrency(saleTotal),
+            purchase: formatCurrency(purchaseTotal),
+          })}
         </Text>
         <View className="mt-3 flex-row gap-2">
           <Pressable
@@ -4381,7 +4598,7 @@ function ProductRow({
             className="h-11 flex-1 flex-row items-center justify-center gap-1.5 rounded-xl bg-accent"
           >
             <Undo2 size={16} color={colors.accentForeground} />
-            <Text className="text-sm font-bold text-accent-foreground">İade Et</Text>
+            <Text className="text-sm font-bold text-accent-foreground">{t('vehicleDetail.returnShort')}</Text>
           </Pressable>
           <Pressable
             onPress={onCancelReturn}
@@ -4410,22 +4627,30 @@ function ProductRow({
           <Text className="text-sm font-bold text-foreground">{product.name}</Text>
           {product.manufacturerCode || product.supplierCode ? (
             <Text className="mt-0.5 text-[11px] font-bold text-muted-foreground">
-              Kod: {product.manufacturerCode || product.supplierCode}
+              {t('vehicleDetail.codeLine', {
+                code: product.manufacturerCode || product.supplierCode,
+              })}
             </Text>
           ) : null}
           <Text className="mt-0.5 text-xs text-muted-foreground">
-            {product.quantity} adet
-            {isExternal ? ' · Dışarıdan temin' : ' · Stoktan'}
+            {t('vehicleDetail.qtyCount', { n: product.quantity })}
+            {isExternal ? t('vehicleDetail.badgeExternalSource') : t('vehicleDetail.badgeStockSource')}
           </Text>
           {isExternal ? (
             <View className="mt-1.5 gap-0.5">
-              <Text className="text-xs text-muted-foreground">
-                Alış (tedarikçi) {formatCurrency(purchaseUnit)} × {product.quantity} ={' '}
-                <Text className="font-bold text-destructive">{formatCurrency(purchaseTotal)}</Text>
+              <Text className="text-xs font-bold text-destructive">
+                {t('vehicleDetail.purchaseRow', {
+                  unit: formatCurrency(purchaseUnit),
+                  qty: product.quantity,
+                  total: formatCurrency(purchaseTotal),
+                })}
               </Text>
-              <Text className="text-xs text-muted-foreground">
-                Satış (müşteri) {formatCurrency(product.price)} × {product.quantity} ={' '}
-                <Text className="font-bold text-foreground">{formatCurrency(saleTotal)}</Text>
+              <Text className="text-xs font-bold text-foreground">
+                {t('vehicleDetail.saleRow', {
+                  unit: formatCurrency(product.price),
+                  qty: product.quantity,
+                  total: formatCurrency(saleTotal),
+                })}
               </Text>
             </View>
           ) : (
@@ -4458,17 +4683,17 @@ function ProductRow({
             <View className="flex-row items-center gap-1.5 rounded-full bg-accent/10 px-2.5 py-1">
               <Truck size={12} color={colors.accent} />
               <Text className="text-xs font-bold text-accent">
-                {product.supplierName ?? 'Tedarikçi'}
+                {product.supplierName ?? t('vehicleDetail.supplierDefault')}
               </Text>
             </View>
             {isReturned ? (
               <View className="rounded-full bg-secondary px-2.5 py-1">
-                <Text className="text-xs font-bold text-muted-foreground">İade edildi</Text>
+                <Text className="text-xs font-bold text-muted-foreground">{t('vehicleDetail.returnedBadge')}</Text>
               </View>
             ) : (
               <View className="rounded-full bg-destructive/10 px-2.5 py-1">
                 <Text className="text-xs font-bold text-destructive">
-                  Cari borç +{formatCurrency(purchaseTotal)}
+                  {t('vehicleDetail.ledgerDebtBadge', { amount: formatCurrency(purchaseTotal) })}
                 </Text>
               </View>
             )}
@@ -4481,7 +4706,7 @@ function ProductRow({
                   className="h-10 flex-1 flex-row items-center justify-center gap-1.5 rounded-xl border-2 border-accent bg-accent/10 active:opacity-90"
                 >
                   <Banknote size={14} color={colors.accent} />
-                  <Text className="text-xs font-extrabold text-accent">Tedarikçiye Öde</Text>
+                  <Text className="text-xs font-extrabold text-accent">{t('vehicleDetail.paySupplierShort')}</Text>
                 </Pressable>
               ) : null}
               <Pressable
@@ -4489,7 +4714,7 @@ function ProductRow({
                 className="h-10 flex-1 flex-row items-center justify-center gap-1.5 rounded-xl border-2 border-border bg-card active:opacity-90"
               >
                 <Undo2 size={14} color={colors.foreground} />
-                <Text className="text-xs font-extrabold text-foreground">İade Et</Text>
+                <Text className="text-xs font-extrabold text-foreground">{t('vehicleDetail.returnShort')}</Text>
               </Pressable>
             </View>
           ) : null}
@@ -4501,19 +4726,41 @@ function ProductRow({
 
 function ServiceSuggestions({
   catalog,
+  categories = [],
   onPick,
 }: {
   catalog: ServiceCatalogItem[]
+  categories?: ServiceCategory[]
   onPick: (item: ServiceCatalogItem) => void
 }) {
-  const cats = Object.keys(SERVICE_CATEGORY_LABELS) as ServiceCatalogCategory[]
-  const [cat, setCat] = useState<ServiceCatalogCategory>('periyodik')
-  const items = catalog.filter((s) => s.category === cat)
+  const cats = useMemo(() => {
+    const fromShop = categories.map((c) => c.code)
+    const fallback = Object.keys(SERVICE_CATEGORY_LABELS)
+    const all = (fromShop.length > 0 ? fromShop : fallback).filter((c) =>
+      catalog.some((s) => s.category === c),
+    )
+    const extra = [...new Set(catalog.map((s) => s.category))].filter((c) => !all.includes(c))
+    return [...all, ...extra]
+  }, [catalog, categories])
+  const [cat, setCat] = useState(cats[0] ?? 'periyodik')
+  const activeCat = cats.includes(cat) ? cat : (cats[0] ?? 'periyodik')
+  const items = catalog.filter((s) => s.category === activeCat)
+  function labelOf(code: string) {
+    return categories.find((c) => c.code === code)?.label ?? SERVICE_CATEGORY_LABELS[code] ?? code
+  }
+
+  if (catalog.length === 0) {
+    return (
+      <Text className="text-xs text-muted-foreground">
+        {t('vehicleDetail.noPresetServices')}
+      </Text>
+    )
+  }
 
   return (
     <View className="gap-2">
       <Text className="text-xs font-bold text-muted-foreground">
-        Hazır servisler
+        {t('vehicleDetail.presetServices')}
       </Text>
       <ScrollView
         horizontal
@@ -4521,7 +4768,7 @@ function ServiceSuggestions({
         contentContainerStyle={{ gap: 6, paddingRight: 4 }}
       >
         {cats.map((c) => {
-          const active = c === cat
+          const active = c === activeCat
           return (
             <Pressable
               key={c}
@@ -4537,16 +4784,16 @@ function ServiceSuggestions({
                   active ? 'text-primary-foreground' : 'text-secondary-foreground',
                 )}
               >
-                {SERVICE_CATEGORY_LABELS[c]}
+                {labelOf(c)}
               </Text>
             </Pressable>
           )
         })}
       </ScrollView>
       <View className="flex-row flex-wrap gap-2">
-        {items.map((s) => (
+        {items.map((s, i) => (
           <Pressable
-            key={s.name}
+            key={s.id ?? `${s.name}-${i}`}
             onPress={() => onPick(s)}
             className="rounded-lg border border-border bg-secondary px-2.5 py-1.5 active:bg-primary/10"
           >
@@ -4575,7 +4822,7 @@ function PhotoPicker({
         ? await ImagePicker.requestCameraPermissionsAsync()
         : await ImagePicker.requestMediaLibraryPermissionsAsync()
     if (!perm.granted) {
-      Alert.alert('İzin gerekli', 'Fotoğraf eklemek için izin verin.')
+      Alert.alert(t('alerts.permissionRequired'), t('alerts.photoAddPermBody'))
       return
     }
     const result =
@@ -4592,24 +4839,24 @@ function PhotoPicker({
       <AppSheet
         visible={pickerOpen}
         onClose={() => setPickerOpen(false)}
-        title="Fotoğraf Ekle"
-        subtitle="Fotoğrafı nereden eklemek istersiniz?"
+        title={t('vehicleDetail.addPhotoTitle')}
+        subtitle={t('vehicleDetail.addPhotoSub')}
       >
         <SheetActionList
           onClose={() => setPickerOpen(false)}
           actions={[
             {
               key: 'camera',
-              label: 'Kamera',
-              description: 'Yeni fotoğraf çek',
+              label: t('common.camera'),
+              description: t('vehicleDetail.takeNewPhoto'),
               icon: Camera,
               tone: 'accent',
               onPress: () => pickFrom('camera'),
             },
             {
               key: 'gallery',
-              label: 'Galeri',
-              description: 'Kayıtlı fotoğraftan seç',
+              label: t('common.gallery'),
+              description: t('vehicleDetail.pickFromGallery'),
               icon: ImagePlus,
               tone: 'primary',
               onPress: () => pickFrom('gallery'),
@@ -4627,7 +4874,7 @@ function PhotoPicker({
             className="h-9 flex-row items-center gap-1.5 rounded-lg bg-secondary px-3"
           >
             <X size={14} color={colors.secondaryForeground} />
-            <Text className="text-xs font-bold text-secondary-foreground">Kaldır</Text>
+            <Text className="text-xs font-bold text-secondary-foreground">{t('common.remove')}</Text>
           </Pressable>
         </View>
       ) : (
@@ -4636,7 +4883,7 @@ function PhotoPicker({
           className="h-12 flex-row items-center justify-center gap-2 rounded-xl border border-dashed border-border bg-secondary/50"
         >
           <ImagePlus size={16} color={colors.mutedForeground} />
-          <Text className="text-sm font-semibold text-muted-foreground">Fotoğraf Ekle</Text>
+          <Text className="text-sm font-semibold text-muted-foreground">{t('vehicleDetail.addPhotoTitle')}</Text>
         </Pressable>
       )}
     </View>
@@ -4687,10 +4934,10 @@ function PhotoGallery({
   const [deletingId, setDeletingId] = useState<string | null>(null)
 
   function confirmDeleteImage(img: WorkOrderImage) {
-    Alert.alert('Fotoğraf silinsin mi?', 'Bu işlem geri alınamaz.', [
-      { text: 'İptal', style: 'cancel' },
+    Alert.alert(t('alerts.deletePhotoTitle'), t('alerts.deletePhotoBody'), [
+      { text: t('common.cancelAlt'), style: 'cancel' },
       {
-        text: 'Sil',
+        text: t('common.delete'),
         style: 'destructive',
         onPress: async () => {
           setDeletingId(img.id)
@@ -4745,7 +4992,7 @@ function PhotoGallery({
         <View className="flex-row items-center gap-2">
           <ImagePlus size={16} color={colors.mutedForeground} />
           <Text className="text-xs font-bold text-muted-foreground">
-            {heading ?? `Fotoğraflar (${images.length})`}
+            {heading ?? t('vehicleDetail.photosHeading', { n: images.length })}
           </Text>
         </View>
         {expanded ? (
@@ -4845,7 +5092,7 @@ function Row({
     return (
       <View className="flex-row items-center gap-3 rounded-2xl border-2 border-destructive/40 bg-destructive/5 p-3">
         <View className="flex-1 pl-1">
-          <Text className="text-sm font-bold text-foreground">Silinsin mi?</Text>
+          <Text className="text-sm font-bold text-foreground">{t('vehicleDetail.deleteProductTitle')}</Text>
           <Text className="mt-0.5 text-xs text-muted-foreground" numberOfLines={1}>
             {title}
           </Text>
@@ -4855,7 +5102,7 @@ function Row({
           className="h-11 flex-row items-center justify-center gap-1.5 rounded-xl bg-destructive px-4"
         >
           <Trash2 size={16} color={colors.destructiveForeground} />
-          <Text className="text-sm font-bold text-destructive-foreground">Sil</Text>
+          <Text className="text-sm font-bold text-destructive-foreground">{t('common.delete')}</Text>
         </Pressable>
         <Pressable
           onPress={onCancelDelete}
@@ -4959,7 +5206,7 @@ function SaveButton({ onPress, disabled }: { onPress: () => void; disabled?: boo
       )}
     >
       <Check size={16} color={colors.accentForeground} />
-      <Text className="text-sm font-extrabold text-accent-foreground">Kaydet</Text>
+      <Text className="text-sm font-extrabold text-accent-foreground">{t('common.save')}</Text>
     </Pressable>
   )
 }
@@ -4970,7 +5217,7 @@ function CancelButton({ onPress }: { onPress: () => void }) {
       onPress={onPress}
       className="h-12 items-center justify-center rounded-xl bg-secondary px-5"
     >
-      <Text className="text-sm font-bold text-secondary-foreground">Vazgeç</Text>
+      <Text className="text-sm font-bold text-secondary-foreground">{t('common.cancel')}</Text>
     </Pressable>
   )
 }

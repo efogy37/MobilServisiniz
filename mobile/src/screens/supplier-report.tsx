@@ -37,14 +37,15 @@ import { colors, withAlpha } from '@/lib/theme'
 import { cardShadow } from '@/components/vehicle-card'
 import { AppSheet, SheetActionList, SheetCancelButton } from '@/components/app-modal'
 import {
-  SUPPLIER_METHOD_LABELS,
-  SUPPLIER_TX_LABELS,
   formatSupplierDescription,
+  supplierMethodLabel,
+  supplierTxLabel,
   SupplierTxDetailSheet,
   SupplierTxGroupedList,
   vehicleLabel,
 } from '@/components/supplier-tx-detail'
 import { openWebPrintPreview } from '@/lib/web-print-share'
+import { htmlLang, numberLocale, t } from '@/i18n'
 
 type Period = 'daily' | 'weekly' | 'custom'
 type ExportKind = 'pdf' | 'excel' | null
@@ -63,7 +64,7 @@ function parseIso(iso: string) {
 
 function formatTr(iso: string) {
   const d = parseIso(iso)
-  return d.toLocaleDateString('tr-TR')
+  return d.toLocaleDateString(numberLocale)
 }
 
 function startOfWeek(d: Date) {
@@ -114,14 +115,44 @@ function downloadWebFile(filename: string, content: string, mime: string) {
 async function shareNativeFile(uri: string, mimeType: string, uti?: string) {
   const canShare = await Sharing.isAvailableAsync()
   if (!canShare) {
-    Alert.alert('Paylaşım', 'Bu cihazda paylaşım kullanılamıyor.')
+    Alert.alert(t('reports.shareTitle'), t('reports.shareUnavailable'))
     return
   }
-  await Sharing.shareAsync(uri, { mimeType, UTI: uti, dialogTitle: 'Raporu paylaş' })
+  await Sharing.shareAsync(uri, { mimeType, UTI: uti, dialogTitle: t('reports.shareReport') })
 }
 
 function txTypeLabel(type: string) {
-  return SUPPLIER_TX_LABELS[type] ?? type
+  return supplierTxLabel(type)
+}
+
+function queryMatch(query: string, ...parts: Array<string | null | undefined>) {
+  const q = query.trim().toLocaleLowerCase('tr')
+  if (!q) return true
+  const compact = q.replace(/[\s.\-/]/g, '')
+  return parts.some((p) => {
+    const s = (p ?? '').toLocaleLowerCase('tr')
+    if (!s) return false
+    return s.includes(q) || s.replace(/[\s.\-/]/g, '').includes(compact)
+  })
+}
+
+function moneyCsv(n: number) {
+  return n.toFixed(2).replace('.', ',')
+}
+
+function txToCsvCells(t: SupplierTransaction) {
+  return [
+    formatDate(t.createdAt),
+    formatTime(t.createdAt),
+    txTypeLabel(t.type),
+    t.partName ?? '',
+    t.partQuantity ?? '',
+    t.plate ?? '',
+    vehicleLabel(t) ?? '',
+    t.method ? supplierMethodLabel(t.method) : '',
+    formatSupplierDescription(t.description) ?? '',
+    moneyCsv(t.amount),
+  ]
 }
 
 function buildSummaryCsv(
@@ -130,29 +161,50 @@ function buildSummaryCsv(
   rows: SupplierReportRow[],
   totalPurchases: number,
   totalReturns: number,
+  details: { supplierName: string; tx: SupplierTransaction }[] = [],
 ) {
   const lines = [
-    csvCell('Tedarikçi Raporu'),
+    csvCell(t('exportDoc.supplierReportTitle')),
     csvCell(shopName),
-    csvCell(rangeLabel),
+    csvCell(t('exportDoc.period', { label: rangeLabel })),
     '',
-    ['Tedarikçi', 'Hareket', 'Alış', 'İade'].map(csvCell).join(';'),
+    csvCell(t('exportDoc.summary')),
+    [
+      t('exportDoc.supplier'),
+      t('exportDoc.movement'),
+      t('exportDoc.purchase'),
+      t('exportDoc.return'),
+    ].map(csvCell).join(';'),
     ...rows.map((r) =>
-      [
-        r.supplierName,
-        r.transactionCount,
-        r.totalPurchases.toFixed(2).replace('.', ','),
-        r.totalReturns.toFixed(2).replace('.', ','),
-      ]
+      [r.supplierName, r.transactionCount, moneyCsv(r.totalPurchases), moneyCsv(r.totalReturns)]
         .map(csvCell)
         .join(';'),
     ),
-    '',
-    ['TOPLAM', '', totalPurchases.toFixed(2).replace('.', ','), totalReturns.toFixed(2).replace('.', ',')]
-      .map(csvCell)
-      .join(';'),
+    [t('exportDoc.totalUpper'), '', moneyCsv(totalPurchases), moneyCsv(totalReturns)].map(csvCell).join(';'),
   ]
-  return `\uFEFF${lines.join('\n')}`
+  if (details.length > 0) {
+    lines.push(
+      '',
+      csvCell(t('exportDoc.detail')),
+      [
+        t('exportDoc.supplier'),
+        t('exportDoc.date'),
+        t('exportDoc.time'),
+        t('exportDoc.type'),
+        t('exportDoc.product'),
+        t('exportDoc.qty'),
+        t('exportDoc.plate'),
+        t('exportDoc.vehicle'),
+        t('exportDoc.method'),
+        t('exportDoc.description'),
+        t('exportDoc.amount'),
+      ]
+        .map(csvCell)
+        .join(';'),
+      ...details.map((d) => [d.supplierName, ...txToCsvCells(d.tx)].map(csvCell).join(';')),
+    )
+  }
+  return `\uFEFF${lines.join('\r\n')}`
 }
 
 function buildSummaryPdfHtml(
@@ -172,9 +224,10 @@ function buildSummaryPdfHtml(
     </tr>`,
     )
     .join('')
+  const title = escHtml(t('exportDoc.supplierReportTitle'))
   return `<!DOCTYPE html>
-<html lang="tr"><head><meta charset="utf-8"/>
-<title>Tedarikçi Raporu</title>
+<html lang="${htmlLang}"><head><meta charset="utf-8"/>
+<title>${title}</title>
 <style>
   body{font-family:Arial,Helvetica,sans-serif;color:#1f2937;padding:24px;font-size:13px}
   h1{font-size:20px;margin:0 0 4px;color:#2f4a86}
@@ -188,17 +241,17 @@ function buildSummaryPdfHtml(
   th{font-size:11px;color:#6b7280;text-transform:uppercase}
   tfoot td{font-weight:800;border-top:2px solid #2f4a86}
 </style></head><body>
-  <h1>Tedarikçi Raporu</h1>
+  <h1>${title}</h1>
   <p class="muted">${escHtml(shopName)} · ${escHtml(rangeLabel)}</p>
   <div class="cards">
-    <div class="card"><div class="lbl">Toplam Alış</div><div class="val">${escHtml(formatCurrency(totalPurchases))}</div></div>
-    <div class="card"><div class="lbl">Toplam İade</div><div class="val" style="color:#16a34a">${escHtml(formatCurrency(totalReturns))}</div></div>
+    <div class="card"><div class="lbl">${escHtml(t('supplierReport.totalPurchase'))}</div><div class="val">${escHtml(formatCurrency(totalPurchases))}</div></div>
+    <div class="card"><div class="lbl">${escHtml(t('supplierReport.totalReturn'))}</div><div class="val" style="color:#16a34a">${escHtml(formatCurrency(totalReturns))}</div></div>
   </div>
   <table>
-    <thead><tr><th>Tedarikçi</th><th style="text-align:center">Hareket</th><th style="text-align:right">Alış</th><th style="text-align:right">İade</th></tr></thead>
+    <thead><tr><th>${escHtml(t('exportDoc.supplier'))}</th><th style="text-align:center">${escHtml(t('exportDoc.movement'))}</th><th style="text-align:right">${escHtml(t('exportDoc.purchase'))}</th><th style="text-align:right">${escHtml(t('exportDoc.return'))}</th></tr></thead>
     <tbody>${bodyRows}</tbody>
     <tfoot><tr>
-      <td>Toplam</td><td></td>
+      <td>${escHtml(t('common.total'))}</td><td></td>
       <td style="text-align:right">${escHtml(formatCurrency(totalPurchases))}</td>
       <td style="text-align:right">${escHtml(formatCurrency(totalReturns))}</td>
     </tr></tfoot>
@@ -213,32 +266,28 @@ function buildDetailCsv(
   txs: SupplierTransaction[],
 ) {
   const lines = [
-    csvCell('Tedarikçi Hareket Raporu'),
+    csvCell(t('exportDoc.supplierMovementReport')),
     csvCell(shopName),
     csvCell(supplierName),
-    csvCell(rangeLabel),
+    csvCell(t('exportDoc.period', { label: rangeLabel })),
     '',
-    ['Tarih', 'Saat', 'Tür', 'Ürün', 'Adet', 'Plaka', 'Araç', 'Yöntem', 'Açıklama', 'Tutar']
+    [
+      t('exportDoc.date'),
+      t('exportDoc.time'),
+      t('exportDoc.type'),
+      t('exportDoc.product'),
+      t('exportDoc.qty'),
+      t('exportDoc.plate'),
+      t('exportDoc.vehicle'),
+      t('exportDoc.method'),
+      t('exportDoc.description'),
+      t('exportDoc.amount'),
+    ]
       .map(csvCell)
       .join(';'),
-    ...txs.map((t) =>
-      [
-        formatDate(t.createdAt),
-        formatTime(t.createdAt),
-        txTypeLabel(t.type),
-        t.partName ?? '',
-        t.partQuantity ?? '',
-        t.plate ?? '',
-        vehicleLabel(t) ?? '',
-        t.method ? SUPPLIER_METHOD_LABELS[t.method] ?? t.method : '',
-        formatSupplierDescription(t.description) ?? '',
-        t.amount.toFixed(2).replace('.', ','),
-      ]
-        .map(csvCell)
-        .join(';'),
-    ),
+    ...txs.map((t) => txToCsvCells(t).map(csvCell).join(';')),
   ]
-  return `\uFEFF${lines.join('\n')}`
+  return `\uFEFF${lines.join('\r\n')}`
 }
 
 function buildDetailPdfHtml(
@@ -259,9 +308,10 @@ function buildDetailPdfHtml(
       </tr>`
     })
     .join('')
+  const noMovements = escHtml(t('exportDoc.noMovements'))
   return `<!DOCTYPE html>
-<html lang="tr"><head><meta charset="utf-8"/>
-<title>${escHtml(supplierName)} — Tedarikçi Raporu</title>
+<html lang="${htmlLang}"><head><meta charset="utf-8"/>
+<title>${escHtml(supplierName)} — ${escHtml(t('exportDoc.supplierReportTitle'))}</title>
 <style>
   body{font-family:Arial,Helvetica,sans-serif;color:#1f2937;padding:24px;font-size:13px}
   h1{font-size:20px;margin:0 0 4px;color:#2f4a86}
@@ -275,15 +325,15 @@ function buildDetailPdfHtml(
   th{font-size:11px;color:#6b7280;text-transform:uppercase}
 </style></head><body>
   <h1>${escHtml(supplierName)}</h1>
-  <p class="muted">${escHtml(shopName)} · Tedarikçi hareket raporu · ${escHtml(rangeLabel)}</p>
+  <p class="muted">${escHtml(shopName)} · ${escHtml(t('exportDoc.supplierMovementReport'))} · ${escHtml(rangeLabel)}</p>
   <div class="cards">
-    <div class="card"><div class="lbl">Alış</div><div class="val">${escHtml(formatCurrency(totalPurchases))}</div></div>
-    <div class="card"><div class="lbl">İade</div><div class="val" style="color:#16a34a">${escHtml(formatCurrency(totalReturns))}</div></div>
-    <div class="card"><div class="lbl">Hareket</div><div class="val">${txs.length}</div></div>
+    <div class="card"><div class="lbl">${escHtml(t('exportDoc.purchase'))}</div><div class="val">${escHtml(formatCurrency(totalPurchases))}</div></div>
+    <div class="card"><div class="lbl">${escHtml(t('exportDoc.return'))}</div><div class="val" style="color:#16a34a">${escHtml(formatCurrency(totalReturns))}</div></div>
+    <div class="card"><div class="lbl">${escHtml(t('exportDoc.movement'))}</div><div class="val">${txs.length}</div></div>
   </div>
   <table>
-    <thead><tr><th>Tarih</th><th>Hareket</th><th style="text-align:right">Tutar</th></tr></thead>
-    <tbody>${bodyRows || '<tr><td colspan="3">Hareket yok</td></tr>'}</tbody>
+    <thead><tr><th>${escHtml(t('exportDoc.date'))}</th><th>${escHtml(t('exportDoc.movement'))}</th><th style="text-align:right">${escHtml(t('exportDoc.amount'))}</th></tr></thead>
+    <tbody>${bodyRows || `<tr><td colspan="3">${noMovements}</td></tr>`}</tbody>
   </table>
 </body></html>`
 }
@@ -300,6 +350,7 @@ export function SupplierReport({ onBack: _onBack }: { onBack: () => void }) {
   const [detailTxs, setDetailTxs] = useState<SupplierTransaction[]>([])
   const [detailLoading, setDetailLoading] = useState(false)
   const [selectedTx, setSelectedTx] = useState<SupplierTransaction | null>(null)
+  const [query, setQuery] = useState('')
   const [detailQuery, setDetailQuery] = useState('')
   const [exporting, setExporting] = useState<ExportKind>(null)
   const [shareOpen, setShareOpen] = useState(false)
@@ -352,32 +403,42 @@ export function SupplierReport({ onBack: _onBack }: { onBack: () => void }) {
     }
   }
 
+  const filteredRows = useMemo(
+    () => rows.filter((r) => queryMatch(query, r.supplierName)),
+    [rows, query],
+  )
+
   const filteredDetailTxs = useMemo(() => {
-    const q = detailQuery.trim().toLocaleLowerCase('tr')
-    if (!q) return detailTxs
-    return detailTxs.filter((t) => {
-      const plate = t.plate?.toLocaleLowerCase('tr') ?? ''
-      const partName = t.partName?.toLocaleLowerCase('tr') ?? ''
-      return plate.includes(q) || partName.includes(q)
-    })
+    if (!detailQuery.trim()) return detailTxs
+    return detailTxs.filter((t) =>
+      queryMatch(
+        detailQuery,
+        t.plate,
+        t.partName,
+        vehicleLabel(t),
+        txTypeLabel(t.type),
+        formatSupplierDescription(t.description),
+        t.method ? supplierMethodLabel(t.method) : '',
+      ),
+    )
   }, [detailTxs, detailQuery])
 
-  const totalPurchases = rows.reduce((s, r) => s + r.totalPurchases, 0)
-  const totalReturns = rows.reduce((s, r) => s + r.totalReturns, 0)
+  const totalPurchases = filteredRows.reduce((s, r) => s + r.totalPurchases, 0)
+  const totalReturns = filteredRows.reduce((s, r) => s + r.totalReturns, 0)
   const rangeFrom = fromIso <= toIsoDate ? fromIso : toIsoDate
   const rangeTo = fromIso <= toIsoDate ? toIsoDate : fromIso
   const rangeLabel = `${formatTr(rangeFrom)} – ${formatTr(rangeTo)}`
   const fileStamp = `${rangeFrom}_${rangeTo}`
 
   async function exportSummaryPdf() {
-    if (rows.length === 0 || exporting) return
+    if (filteredRows.length === 0 || exporting) return
     setExporting('pdf')
     try {
       const shopName = (await getStoredShopName()) || 'MobilServisiniz'
-      const html = buildSummaryPdfHtml(shopName, rangeLabel, rows, totalPurchases, totalReturns)
+      const html = buildSummaryPdfHtml(shopName, rangeLabel, filteredRows, totalPurchases, totalReturns)
       if (Platform.OS === 'web') {
         openWebPrintPreview(html, {
-          title: 'Tedarikçi Raporu',
+          title: t('exportDoc.supplierReportTitle'),
           filename: `tedarikci-raporu_${fileStamp}.html`,
         })
         return
@@ -385,29 +446,55 @@ export function SupplierReport({ onBack: _onBack }: { onBack: () => void }) {
       const { uri } = await Print.printToFileAsync({ html })
       await shareNativeFile(uri, 'application/pdf', 'com.adobe.pdf')
     } catch (e) {
-      Alert.alert('PDF', e instanceof Error ? e.message : 'PDF oluşturulamadı.')
+      Alert.alert(t('reports.pdfTitle'), e instanceof Error ? e.message : t('reports.pdfCreateFailed'))
     } finally {
       setExporting(null)
     }
   }
 
   async function exportSummaryExcel() {
-    if (rows.length === 0 || exporting) return
+    if (filteredRows.length === 0 || exporting) return
     setExporting('excel')
     try {
       const shopName = (await getStoredShopName()) || 'MobilServisiniz'
-      const csv = buildSummaryCsv(shopName, rangeLabel, rows, totalPurchases, totalReturns)
+      const from = rangeFrom
+      const to = rangeTo
+      const chunks = await Promise.all(
+        filteredRows.slice(0, 120).map(async (r) => {
+          try {
+            const ledger = await getSupplierLedger(r.supplierId)
+            return ledger.transactions
+              .filter((t) => inDateRange(t.createdAt, from, to))
+              .map((tx) => ({ supplierName: r.supplierName, tx }))
+          } catch {
+            return [] as { supplierName: string; tx: SupplierTransaction }[]
+          }
+        }),
+      )
+      const details = chunks.flat().sort((a, b) => {
+        if (a.tx.createdAt < b.tx.createdAt) return 1
+        if (a.tx.createdAt > b.tx.createdAt) return -1
+        return a.supplierName.localeCompare(b.supplierName, 'tr')
+      })
+      const csv = buildSummaryCsv(
+        shopName,
+        rangeLabel,
+        filteredRows,
+        totalPurchases,
+        totalReturns,
+        details,
+      )
       const filename = `tedarikci-raporu_${fileStamp}.csv`
       if (Platform.OS === 'web') {
         downloadWebFile(filename, csv, 'text/csv;charset=utf-8;')
         return
       }
-      if (!cacheDirectory) throw new Error('Dosya klasörü bulunamadı.')
+      if (!cacheDirectory) throw new Error(t('reports.fileCacheMissing'))
       const uri = `${cacheDirectory}${filename}`
       await writeAsStringAsync(uri, csv, { encoding: EncodingType.UTF8 })
       await shareNativeFile(uri, 'text/csv', 'public.comma-separated-values-text')
     } catch (e) {
-      Alert.alert('Excel', e instanceof Error ? e.message : 'Excel dosyası oluşturulamadı.')
+      Alert.alert(t('reports.excelTitle'), e instanceof Error ? e.message : t('reports.excelCreateFailed'))
     } finally {
       setExporting(null)
     }
@@ -437,7 +524,7 @@ export function SupplierReport({ onBack: _onBack }: { onBack: () => void }) {
       const { uri } = await Print.printToFileAsync({ html })
       await shareNativeFile(uri, 'application/pdf', 'com.adobe.pdf')
     } catch (e) {
-      Alert.alert('PDF', e instanceof Error ? e.message : 'PDF oluşturulamadı.')
+      Alert.alert(t('reports.pdfTitle'), e instanceof Error ? e.message : t('reports.pdfCreateFailed'))
     } finally {
       setDetailExporting(null)
       setShareOpen(false)
@@ -457,12 +544,12 @@ export function SupplierReport({ onBack: _onBack }: { onBack: () => void }) {
         downloadWebFile(filename, csv, 'text/csv;charset=utf-8;')
         return
       }
-      if (!cacheDirectory) throw new Error('Dosya klasörü bulunamadı.')
+      if (!cacheDirectory) throw new Error(t('reports.fileCacheMissing'))
       const uri = `${cacheDirectory}${filename}`
       await writeAsStringAsync(uri, csv, { encoding: EncodingType.UTF8 })
       await shareNativeFile(uri, 'text/csv', 'public.comma-separated-values-text')
     } catch (e) {
-      Alert.alert('Excel', e instanceof Error ? e.message : 'Excel dosyası oluşturulamadı.')
+      Alert.alert(t('reports.excelTitle'), e instanceof Error ? e.message : t('reports.excelCreateFailed'))
     } finally {
       setDetailExporting(null)
       setShareOpen(false)
@@ -475,9 +562,9 @@ export function SupplierReport({ onBack: _onBack }: { onBack: () => void }) {
         <View className="flex-row gap-1 rounded-2xl bg-secondary p-1">
           {(
             [
-              { key: 'daily' as const, label: 'Günlük' },
-              { key: 'weekly' as const, label: 'Haftalık' },
-              { key: 'custom' as const, label: 'Tarih Aralığı' },
+              { key: 'daily' as const, label: t('supplierReport.daily') },
+              { key: 'weekly' as const, label: t('supplierReport.weekly') },
+              { key: 'custom' as const, label: t('supplierReport.dateRange') },
             ] as const
           ).map((opt) => {
             const active = period === opt.key
@@ -507,13 +594,13 @@ export function SupplierReport({ onBack: _onBack }: { onBack: () => void }) {
         {period === 'custom' ? (
           <View className="mt-3 flex-row gap-2">
             <DateField
-              label="Başlangıç"
+              label={t('reports.dateFrom')}
               value={fromIso}
               onPress={() => setPicker('from')}
               onChangeIso={setFromIso}
             />
             <DateField
-              label="Bitiş"
+              label={t('reports.dateTo')}
               value={toIsoDate}
               onPress={() => setPicker('to')}
               onChangeIso={setToIsoDate}
@@ -536,6 +623,24 @@ export function SupplierReport({ onBack: _onBack }: { onBack: () => void }) {
             }}
           />
         ) : null}
+
+        <View className="mt-3 flex-row items-center gap-2 rounded-2xl border border-border bg-card px-4">
+          <Search size={18} color={colors.mutedForeground} />
+          <TextInput
+            value={query}
+            onChangeText={setQuery}
+            placeholder={t('supplierReport.searchPlaceholder')}
+            placeholderTextColor={withAlpha(colors.mutedForeground, 0.6)}
+            autoCorrect={false}
+            autoCapitalize="none"
+            className="h-12 flex-1 text-sm font-medium text-foreground"
+          />
+          {query !== '' ? (
+            <Pressable onPress={() => setQuery('')}>
+              <X size={18} color={colors.mutedForeground} />
+            </Pressable>
+          ) : null}
+        </View>
       </View>
 
       {loading ? (
@@ -548,20 +653,20 @@ export function SupplierReport({ onBack: _onBack }: { onBack: () => void }) {
 
           <View className="flex-row gap-3">
             <View className="flex-1 rounded-2xl border border-border bg-card p-4" style={cardShadow}>
-              <Text className="text-xs font-semibold text-muted-foreground">Toplam Alış</Text>
+              <Text className="text-xs font-semibold text-muted-foreground">{t('supplierReport.totalPurchase')}</Text>
               <Text className="mt-1 text-lg font-extrabold text-foreground">
                 {formatCurrency(totalPurchases)}
               </Text>
             </View>
             <View className="flex-1 rounded-2xl border border-border bg-card p-4" style={cardShadow}>
-              <Text className="text-xs font-semibold text-muted-foreground">Toplam İade</Text>
+              <Text className="text-xs font-semibold text-muted-foreground">{t('supplierReport.totalReturn')}</Text>
               <Text className="mt-1 text-lg font-extrabold text-chart-4">
                 {formatCurrency(totalReturns)}
               </Text>
             </View>
           </View>
 
-          {rows.length > 0 ? (
+          {filteredRows.length > 0 ? (
             <View className="mt-3 flex-row gap-2">
               <Pressable
                 onPress={() => void exportSummaryExcel()}
@@ -574,7 +679,7 @@ export function SupplierReport({ onBack: _onBack }: { onBack: () => void }) {
                 ) : (
                   <FileSpreadsheet size={18} color={colors.primary} />
                 )}
-                <Text className="text-sm font-bold text-foreground">Excel</Text>
+                <Text className="text-sm font-bold text-foreground">{t('reports.excel')}</Text>
               </Pressable>
               <Pressable
                 onPress={() => void exportSummaryPdf()}
@@ -587,30 +692,32 @@ export function SupplierReport({ onBack: _onBack }: { onBack: () => void }) {
                 ) : (
                   <FileText size={18} color={colors.primary} />
                 )}
-                <Text className="text-sm font-bold text-foreground">PDF</Text>
+                <Text className="text-sm font-bold text-foreground">{t('reports.pdfTitle')}</Text>
               </Pressable>
             </View>
           ) : null}
 
           <Text className="mb-2 mt-5 text-sm font-bold text-muted-foreground">
-            Tedarikçiler · detay için dokun
+            {t('supplierReport.listHint')}
           </Text>
 
-          {rows.length === 0 ? (
+          {filteredRows.length === 0 ? (
             <View className="mt-10 items-center">
               <View className="h-16 w-16 items-center justify-center rounded-2xl bg-secondary">
                 <BarChart3 size={32} color={colors.mutedForeground} />
               </View>
               <Text className="mt-4 text-base font-bold text-foreground">
-                Bu dönemde hareket yok
+                {rows.length === 0 ? t('supplierReport.emptyPeriod') : t('supplierReport.noMatch')}
               </Text>
               <Text className="mt-1 text-sm text-muted-foreground">
-                Seçilen tarih aralığında tedarikçi hareketi bulunamadı.
+                {rows.length === 0
+                  ? t('supplierReport.emptyPeriodHint')
+                  : t('supplierReport.noMatchHint')}
               </Text>
             </View>
           ) : (
             <View className="flex flex-col gap-3">
-              {rows.map((r) => (
+              {filteredRows.map((r) => (
                 <Pressable
                   key={r.supplierId}
                   onPress={() => void openSupplierDetail(r)}
@@ -625,7 +732,7 @@ export function SupplierReport({ onBack: _onBack }: { onBack: () => void }) {
                       {r.supplierName}
                     </Text>
                     <Text className="mt-0.5 text-xs text-muted-foreground">
-                      {r.transactionCount} hareket · detayı aç
+                      {t('supplierReport.movementsTap', { n: r.transactionCount })}
                     </Text>
                   </View>
                   <View className="items-end">
@@ -634,7 +741,7 @@ export function SupplierReport({ onBack: _onBack }: { onBack: () => void }) {
                     </Text>
                     {r.totalReturns > 0 ? (
                       <Text className="mt-0.5 text-xs font-semibold text-chart-4">
-                        İade: {formatCurrency(r.totalReturns)}
+                        {t('supplierReport.returnLabel', { amount: formatCurrency(r.totalReturns) })}
                       </Text>
                     ) : null}
                   </View>
@@ -654,8 +761,8 @@ export function SupplierReport({ onBack: _onBack }: { onBack: () => void }) {
           setDetailQuery('')
           setShareOpen(false)
         }}
-        title={detailRow?.supplierName ?? 'Hareketler'}
-        subtitle={`${rangeLabel} · ${detailTxs.length} hareket`}
+        title={detailRow?.supplierName ?? t('supplierReport.movements')}
+        subtitle={t('supplierReport.movementsSub', { range: rangeLabel, n: detailTxs.length })}
       >
         {detailLoading ? (
           <View className="items-center py-8">
@@ -663,7 +770,7 @@ export function SupplierReport({ onBack: _onBack }: { onBack: () => void }) {
           </View>
         ) : detailTxs.length === 0 ? (
           <Text className="py-6 text-center text-sm text-muted-foreground">
-            Bu aralıkta hareket bulunamadı.
+            {t('supplierReport.noMovementsRange')}
           </Text>
         ) : (
           <>
@@ -673,7 +780,7 @@ export function SupplierReport({ onBack: _onBack }: { onBack: () => void }) {
                 className="h-11 flex-1 flex-row items-center justify-center gap-2 rounded-xl bg-primary active:opacity-90"
               >
                 <Share2 size={16} color={colors.primaryForeground} />
-                <Text className="text-sm font-bold text-primary-foreground">Paylaş</Text>
+                <Text className="text-sm font-bold text-primary-foreground">{t('common.share')}</Text>
               </Pressable>
             </View>
             <View className="mb-3 flex-row items-center gap-2 rounded-2xl border border-border bg-background px-3">
@@ -681,7 +788,7 @@ export function SupplierReport({ onBack: _onBack }: { onBack: () => void }) {
               <TextInput
                 value={detailQuery}
                 onChangeText={setDetailQuery}
-                placeholder="Plaka veya ürün adı ara"
+                placeholder={t('supplierReport.searchPlateProduct')}
                 placeholderTextColor={withAlpha(colors.mutedForeground, 0.6)}
                 autoCapitalize="none"
                 className="h-12 flex-1 text-sm font-medium text-foreground"
@@ -694,7 +801,7 @@ export function SupplierReport({ onBack: _onBack }: { onBack: () => void }) {
             </View>
             {filteredDetailTxs.length === 0 ? (
               <Text className="py-6 text-center text-sm text-muted-foreground">
-                Aramanızla eşleşen hareket bulunamadı.
+                {t('supplierReport.noMovementsSearch')}
               </Text>
             ) : (
               <SupplierTxGroupedList
@@ -711,14 +818,14 @@ export function SupplierReport({ onBack: _onBack }: { onBack: () => void }) {
             setDetailTxs([])
             setDetailQuery('')
           }}
-          label="Kapat"
+          label={t('common.close')}
         />
       </AppSheet>
 
       <AppSheet
         visible={shareOpen}
         onClose={() => setShareOpen(false)}
-        title="Tedarikçiye paylaş"
+        title={t('supplierReport.shareToSupplier')}
         subtitle={
           detailRow
             ? `${detailRow.supplierName} · ${rangeLabel}`
@@ -730,8 +837,8 @@ export function SupplierReport({ onBack: _onBack }: { onBack: () => void }) {
           actions={[
             {
               key: 'pdf',
-              label: detailExporting === 'pdf' ? 'PDF hazırlanıyor...' : 'PDF Paylaş',
-              description: 'Yazdırılabilir özet; WhatsApp vb. ile gönder',
+              label: detailExporting === 'pdf' ? t('supplierReport.pdfPreparing') : t('supplierReport.pdfShare'),
+              description: t('supplierReport.pdfShareDesc'),
               icon: FileText,
               tone: 'primary',
               onPress: () => {
@@ -740,8 +847,8 @@ export function SupplierReport({ onBack: _onBack }: { onBack: () => void }) {
             },
             {
               key: 'excel',
-              label: detailExporting === 'excel' ? 'Excel hazırlanıyor...' : 'Excel Paylaş',
-              description: 'CSV dosyası (Excel ile açılır)',
+              label: detailExporting === 'excel' ? t('supplierReport.excelPreparing') : t('supplierReport.excelShare'),
+              description: t('supplierReport.excelShareDesc'),
               icon: FileSpreadsheet,
               tone: 'primary',
               onPress: () => {

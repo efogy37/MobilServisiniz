@@ -10,9 +10,10 @@ import {
   View,
 } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import { ArrowLeft, Car, Home, LogOut, Package, Plus, Users } from 'lucide-react-native'
+import { ArrowLeft, Car, Home, LogOut, Package, Plus, Settings, Users } from 'lucide-react-native'
 import { cn } from '@/lib/utils'
 import { colors } from '@/lib/theme'
+import { t } from '@/i18n'
 
 export type MainTabKey = 'dashboard' | 'vehicles' | 'customers' | 'products' | 'new'
 
@@ -39,12 +40,14 @@ export function useDesktopLayout() {
 
 type IconType = typeof Home
 
-const NAV_ITEMS: { key: Exclude<MainTabKey, 'new'>; label: string; icon: IconType }[] = [
-  { key: 'dashboard', label: 'Ana Sayfa', icon: Home },
-  { key: 'vehicles', label: 'Araçlar', icon: Car },
-  { key: 'customers', label: 'Müşteri', icon: Users },
-  { key: 'products', label: 'Stok', icon: Package },
-]
+function navItems(): { key: Exclude<MainTabKey, 'new'>; label: string; icon: IconType }[] {
+  return [
+    { key: 'dashboard', label: t('nav.home'), icon: Home },
+    { key: 'vehicles', label: t('nav.vehicles'), icon: Car },
+    { key: 'customers', label: t('nav.customers'), icon: Users },
+    { key: 'products', label: t('nav.stock'), icon: Package },
+  ]
+}
 
 export function AppHeader({
   title,
@@ -113,7 +116,8 @@ export function AppFooter({
   showStock?: boolean
 }) {
   const insets = useSafeAreaInsets()
-  const rightItems = NAV_ITEMS.slice(2).filter((i) => showStock || i.key !== 'products')
+  const items = navItems()
+  const rightItems = items.slice(2).filter((i) => showStock || i.key !== 'products')
 
   return (
     <View
@@ -128,7 +132,7 @@ export function AppFooter({
           : { paddingBottom: insets.bottom + 8, ...navShadow }
       }
     >
-      {NAV_ITEMS.slice(0, 2).map((item) => (
+      {items.slice(0, 2).map((item) => (
         <NavButton
           key={item.key}
           label={item.label}
@@ -146,7 +150,7 @@ export function AppFooter({
           <Plus size={28} color={colors.accentForeground} strokeWidth={2.5} />
         </View>
         <Text className="text-xs font-semibold text-accent" style={{ marginTop: -8 }}>
-          Yeni Kayıt
+          {t('nav.newRecord')}
         </Text>
       </Pressable>
 
@@ -173,6 +177,7 @@ export function AppShell({
   showStock = true,
   shopLabel,
   onLogout,
+  onSettings,
   children,
 }: {
   title: string
@@ -184,6 +189,7 @@ export function AppShell({
   showStock?: boolean
   shopLabel?: string
   onLogout?: () => void
+  onSettings?: () => void
   children: ReactNode
 }) {
   const desktop = useDesktopLayout()
@@ -209,6 +215,7 @@ export function AppShell({
           showStock={showStock}
           shopLabel={shopLabel}
           onLogout={onLogout}
+          onSettings={onSettings}
         />
         <View className="min-w-0 flex-1" style={{ flex: 1, minWidth: 0 }}>
           <AppHeader title={title} subtitle={subtitle} onBack={onBack} right={headerRight} />
@@ -240,14 +247,16 @@ function DesktopSidebar({
   showStock,
   shopLabel,
   onLogout,
+  onSettings,
 }: {
   activeTab: MainTabKey
   onNavigate: (tab: MainTabKey) => void
   showStock: boolean
   shopLabel?: string
   onLogout?: () => void
+  onSettings?: () => void
 }) {
-  const items = NAV_ITEMS.filter((i) => showStock || i.key !== 'products')
+  const items = navItems().filter((i) => showStock || i.key !== 'products')
 
   return (
     <View
@@ -271,7 +280,7 @@ function DesktopSidebar({
           </View>
           <View className="min-w-0 flex-1">
             <Text className="text-sm font-extrabold text-primary-foreground" numberOfLines={1}>
-              MobilServisiniz
+              {t('brand')}
             </Text>
             {shopLabel ? (
               <Text className="text-[11px] text-primary-foreground/70" numberOfLines={1}>
@@ -286,7 +295,7 @@ function DesktopSidebar({
           className="mb-4 flex-row items-center justify-center gap-2 rounded-xl bg-accent py-3 active:opacity-90"
         >
           <Plus size={18} color={colors.accentForeground} strokeWidth={2.5} />
-          <Text className="text-sm font-bold text-accent-foreground">Yeni Kayıt</Text>
+          <Text className="text-sm font-bold text-accent-foreground">{t('nav.newRecord')}</Text>
         </Pressable>
 
         {items.map((item) => {
@@ -317,15 +326,26 @@ function DesktopSidebar({
         })}
       </View>
 
-      {onLogout ? (
-        <Pressable
-          onPress={onLogout}
-          className="flex-row items-center gap-3 rounded-xl px-3 py-2.5 active:opacity-80"
-        >
-          <LogOut size={18} color="rgba(252,252,253,0.72)" />
-          <Text className="text-sm font-semibold text-primary-foreground/70">Çıkış</Text>
-        </Pressable>
-      ) : null}
+      <View>
+        {onSettings ? (
+          <Pressable
+            onPress={onSettings}
+            className="mb-1 flex-row items-center gap-3 rounded-xl px-3 py-2.5 active:opacity-80"
+          >
+            <Settings size={18} color="rgba(252,252,253,0.72)" />
+            <Text className="text-sm font-semibold text-primary-foreground/70">{t('nav.settings')}</Text>
+          </Pressable>
+        ) : null}
+        {onLogout ? (
+          <Pressable
+            onPress={onLogout}
+            className="flex-row items-center gap-3 rounded-xl px-3 py-2.5 active:opacity-80"
+          >
+            <LogOut size={18} color="rgba(252,252,253,0.72)" />
+            <Text className="text-sm font-semibold text-primary-foreground/70">{t('nav.logout')}</Text>
+          </Pressable>
+        ) : null}
+      </View>
     </View>
   )
 }
@@ -337,6 +357,17 @@ export function HeaderLogoutButton({ onPress }: { onPress: () => void }) {
       className="h-9 w-9 items-center justify-center rounded-lg bg-primary-foreground/12 active:opacity-85"
     >
       <LogOut size={18} color={colors.primaryForeground} />
+    </Pressable>
+  )
+}
+
+export function HeaderSettingsButton({ onPress }: { onPress: () => void }) {
+  return (
+    <Pressable
+      onPress={onPress}
+      className="h-9 w-9 items-center justify-center rounded-lg bg-primary-foreground/12 active:opacity-85"
+    >
+      <Settings size={18} color={colors.primaryForeground} />
     </Pressable>
   )
 }

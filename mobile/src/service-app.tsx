@@ -4,11 +4,12 @@ import { ActivityIndicator, Alert, BackHandler, View } from 'react-native'
 
 import { LogOut } from 'lucide-react-native'
 
-import { AppShell, HeaderLogoutButton, type MainTabKey } from '@/components/app-shell'
+import { AppShell, HeaderLogoutButton, HeaderSettingsButton, type MainTabKey } from '@/components/app-shell'
 
 import { AppSheet, SheetActionList, SheetCancelButton } from '@/components/app-modal'
 
 import { colors } from '@/lib/theme'
+import { t } from '@/i18n'
 
 import type {
 
@@ -59,6 +60,11 @@ import {
   loadVehicles,
 
   loadServiceCatalog,
+  loadServiceCategories,
+  createServiceCatalogItem,
+  createServiceCategory,
+  updateServiceCatalogItem,
+  deleteServiceCatalogItem,
 
   loginUser,
 
@@ -145,6 +151,7 @@ import {
   type ServiceCatalogCategory,
 
   type ServiceCatalogItem as UiCatalogItem,
+  type ServiceCategory as UiServiceCategory,
 
 } from '@/lib/service-catalog'
 
@@ -170,6 +177,8 @@ import { SupplierReport } from '@/screens/supplier-report'
 
 import { StockReports } from '@/screens/stock-reports'
 
+import { Settings } from '@/screens/settings'
+
 
 
 type View_ =
@@ -183,6 +192,7 @@ type View_ =
   | 'supplierReport'
   | 'supplierImport'
   | 'stockReports'
+  | 'settings'
 
 function reportError(e: unknown) {
 
@@ -190,7 +200,7 @@ function reportError(e: unknown) {
 
   if (e instanceof SessionReplacedError) {
 
-    Alert.alert('Oturum sonlandı', e.message)
+    Alert.alert(t('alerts.sessionEnded'), e.message || t('alerts.sessionEnded'))
 
     return
 
@@ -198,15 +208,15 @@ function reportError(e: unknown) {
 
   if (e instanceof PhoneConflictError) {
 
-    Alert.alert('Uyarı', 'Bu telefon numarasıyla kayıtlı bir müşteri zaten var.')
+    Alert.alert(t('alerts.warningTitle'), t('alerts.phoneConflict'))
 
     return
 
   }
 
-  const msg = e instanceof Error ? e.message : 'İşlem başarısız.'
+  const msg = e instanceof Error ? e.message : t('alerts.operationFailed')
 
-  Alert.alert('Hata', msg)
+  Alert.alert(t('alerts.errorTitle'), msg)
 
 }
 
@@ -215,6 +225,8 @@ function reportError(e: unknown) {
 function toUiCatalog(items: ServiceCatalogItem[]): UiCatalogItem[] {
 
   return items.map((s) => ({
+
+    id: s.id,
 
     name: s.name,
 
@@ -241,6 +253,7 @@ export function ServiceApp() {
   const [stock, setStock] = useState<StockProduct[]>([])
 
   const [catalog, setCatalog] = useState<UiCatalogItem[]>([])
+  const [serviceCategories, setServiceCategories] = useState<UiServiceCategory[]>([])
 
   const [view, setView] = useState<View_>('dashboard')
   const [detailReturnView, setDetailReturnView] = useState<View_>('vehicles')
@@ -273,7 +286,7 @@ export function ServiceApp() {
     const canSuppliers =
       getCachedEntitlements()?.features.suppliers ?? entitlements?.features.suppliers ?? true
 
-    const [v, c, s, cat, st, sup] = await Promise.all([
+    const [v, c, s, cat, cats, st, sup] = await Promise.all([
 
       loadVehicles(),
 
@@ -282,6 +295,8 @@ export function ServiceApp() {
       canStock ? loadStock() : Promise.resolve([] as StockProduct[]),
 
       loadServiceCatalog(),
+
+      loadServiceCategories().catch(() => [] as UiServiceCategory[]),
 
       getStaffList(),
 
@@ -296,6 +311,7 @@ export function ServiceApp() {
     setStock(s)
 
     setCatalog(toUiCatalog(cat))
+    setServiceCategories(cats.map((x) => ({ code: x.code, label: x.label })))
 
     setStaff(st)
 
@@ -341,6 +357,7 @@ export function ServiceApp() {
       setStaff([])
       setSuppliers([])
       setCatalog([])
+      setServiceCategories([])
       setView('dashboard')
       setSelectedId(null)
       setSelectedCustomerId(null)
@@ -449,6 +466,14 @@ export function ServiceApp() {
       }
 
       if (view === 'new') {
+
+        setView('dashboard')
+
+        return true
+
+      }
+
+      if (view === 'settings') {
 
         setView('dashboard')
 
@@ -657,7 +682,9 @@ export function ServiceApp() {
 
 
       const openedAt =
-        /^\d{4}-\d{2}-\d{2}$/.test(vehicle.createdAt) ? vehicle.createdAt : undefined
+        /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2})?)?$/.test(vehicle.createdAt)
+          ? vehicle.createdAt
+          : undefined
 
       const created = await createVehicleApi(
 
@@ -1112,6 +1139,75 @@ export function ServiceApp() {
 
 
 
+  async function addCatalogItem(data: { name: string; category: ServiceCatalogCategory; price: number }) {
+    setBusy(true)
+    try {
+      const created = await createServiceCatalogItem({
+        name: data.name,
+        category: data.category,
+        defaultPrice: data.price,
+      })
+      setCatalog((prev) => [toUiCatalog([created])[0], ...prev])
+    } catch (e) {
+      reportError(e)
+      throw e
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function updateCatalogItem(
+    id: string,
+    data: { name: string; category: ServiceCatalogCategory; price: number },
+  ) {
+    setBusy(true)
+    try {
+      const updated = await updateServiceCatalogItem(id, {
+        name: data.name,
+        category: data.category,
+        defaultPrice: data.price,
+      })
+      const mapped = toUiCatalog([updated])[0]
+      setCatalog((prev) => prev.map((x) => (x.id === id ? mapped : x)))
+    } catch (e) {
+      reportError(e)
+      throw e
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function addServiceCategory(label: string) {
+    setBusy(true)
+    try {
+      const created = await createServiceCategory(label)
+      const mapped = { code: created.code, label: created.label }
+      setServiceCategories((prev) => {
+        if (prev.some((c) => c.code === mapped.code)) return prev
+        return [...prev, mapped]
+      })
+      return mapped
+    } catch (e) {
+      reportError(e)
+      throw e
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function deleteCatalogItem(id: string) {
+    setBusy(true)
+    try {
+      await deleteServiceCatalogItem(id)
+      setCatalog((prev) => prev.filter((x) => x.id !== id))
+    } catch (e) {
+      reportError(e)
+      throw e
+    } finally {
+      setBusy(false)
+    }
+  }
+
   async function deleteStockItem(id: string) {
 
     setBusy(true)
@@ -1173,30 +1269,34 @@ export function ServiceApp() {
           ? 'products'
           : view === 'new'
             ? 'new'
+            : view === 'settings'
+              ? 'dashboard'
             : view === 'dashboard' || view === 'vehicles' || view === 'customers' || view === 'products'
               ? view
               : 'dashboard'
 
   const shellTitle =
     view === 'dashboard'
-      ? 'Ana Sayfa'
+      ? t('nav.home')
       : view === 'vehicles'
-        ? 'Araçlar'
+        ? t('vehicles.title')
         : view === 'customers'
-          ? 'Müşteriler'
+          ? t('customers.title')
           : view === 'products'
-            ? 'Stok'
+            ? t('products.title')
             : view === 'supplierImport'
-              ? 'Dışarıdan Temin'
+              ? t('products.externalSupply')
               : view === 'stockReports'
-                ? 'Stok Raporları'
+                ? t('reports.title')
                 : view === 'detail'
-                  ? selected?.plate || 'Araç Detay'
+                  ? selected?.plate || t('vehicles.title')
                   : view === 'customerDetail'
-                    ? selectedCustomer?.name || 'Müşteri'
+                    ? selectedCustomer?.name || t('customers.title')
                     : view === 'supplierReport'
-                      ? 'Tedarikçi Raporu'
-                      : 'Yeni Kayıt'
+                      ? t('supplierReport.title')
+                      : view === 'settings'
+                        ? t('settings.title')
+                      : t('nav.newRecord')
 
   const shellSubtitle =
     view === 'detail' && selected
@@ -1204,7 +1304,7 @@ export function ServiceApp() {
       : view === 'dashboard'
         ? shopLabel || undefined
         : view === 'supplierReport'
-          ? 'Tedarikçi bazlı alış ve iade özeti'
+          ? t('supplierReport.subtitle')
           : undefined
 
   const shellOnBack =
@@ -1219,7 +1319,7 @@ export function ServiceApp() {
         ? () => setView('customers')
         : view === 'supplierImport' || view === 'stockReports'
           ? () => setView('products')
-          : view === 'new'
+          : view === 'new' || view === 'settings'
             ? () => setView('dashboard')
             : undefined
 
@@ -1229,10 +1329,7 @@ export function ServiceApp() {
       return
     }
     if (tab === 'products' && entitlements?.features.stock === false) {
-      Alert.alert(
-        'Paket özelliği',
-        'Stok yönetimi Profesyonel veya Kurumsal pakette vardır.',
-      )
+      Alert.alert(t('alerts.packageFeature'), t('alerts.stockPackageRequired'))
       return
     }
     if (tab === 'vehicles') openVehicleList(vehicleListFilter)
@@ -1252,13 +1349,19 @@ export function ServiceApp() {
         subtitle={shellSubtitle}
         onBack={shellOnBack}
         headerRight={
-          view === 'dashboard' ? <HeaderLogoutButton onPress={handleLogout} /> : undefined
+          view === 'settings' ? undefined : (
+            <View className="flex-row items-center gap-1.5">
+              <HeaderSettingsButton onPress={() => setView('settings')} />
+              <HeaderLogoutButton onPress={handleLogout} />
+            </View>
+          )
         }
         activeTab={activeTab}
         onNavigate={handleNav}
         showStock={entitlements?.features.stock !== false}
         shopLabel={shopLabel || undefined}
         onLogout={handleLogout}
+        onSettings={() => setView('settings')}
       >
         {view === 'dashboard' && (
           <Dashboard
@@ -1326,6 +1429,12 @@ export function ServiceApp() {
             onRefresh={reloadAll}
             onImportPurchase={() => setView('supplierImport')}
             onOpenReports={canSeeReports ? () => setView('stockReports') : undefined}
+            catalog={catalog}
+            categories={serviceCategories}
+            onAddCatalog={addCatalogItem}
+            onUpdateCatalog={updateCatalogItem}
+            onDeleteCatalog={deleteCatalogItem}
+            onAddCategory={addServiceCategory}
           />
         )}
 
@@ -1351,6 +1460,7 @@ export function ServiceApp() {
           <VehicleDetail
             vehicle={selected}
             serviceCatalog={catalog.length > 0 ? catalog : undefined}
+            serviceCategories={serviceCategories}
             currentUser={currentUser}
             staff={staff}
             onBack={() => setView('vehicles')}
@@ -1379,6 +1489,17 @@ export function ServiceApp() {
           />
         )}
 
+        {view === 'settings' && (
+          <Settings
+            currentUser={currentUser}
+            onProfileNameChange={(name) => setUser(name)}
+            onRoleChange={(role) => setCurrentUser((u) => (u ? { ...u, role } : u))}
+            onUsersChanged={() => {
+              getStaffList().then(setStaff).catch(() => {})
+            }}
+          />
+        )}
+
         {view === 'new' && (
           <NewVehicleFlow
             customers={customers}
@@ -1392,23 +1513,23 @@ export function ServiceApp() {
       <AppSheet
         visible={logoutOpen}
         onClose={() => setLogoutOpen(false)}
-        title="Çıkış Yap"
-        subtitle="Hesabınızdan çıkış yapmak istediğinize emin misiniz?"
+        title={t('nav.logoutTitle')}
+        subtitle={t('nav.logoutConfirm')}
       >
         <SheetActionList
           onClose={() => setLogoutOpen(false)}
           actions={[
             {
               key: 'logout',
-              label: 'Çıkış Yap',
-              description: 'Oturumu kapat ve giriş ekranına dön',
+              label: t('nav.logoutAction'),
+              description: t('nav.logoutActionDesc'),
               icon: LogOut,
               tone: 'destructive',
               onPress: confirmLogout,
             },
           ]}
         />
-        <SheetCancelButton onPress={() => setLogoutOpen(false)} label="Vazgeç" />
+        <SheetCancelButton onPress={() => setLogoutOpen(false)} label={t('common.cancel')} />
       </AppSheet>
     </View>
   )

@@ -1,4 +1,5 @@
 import type { MatchCandidate, MatchLineResult, MatchStatus } from '@/lib/api'
+import { t } from '@/i18n'
 
 /**
  * PDF satırı için kullanıcı/otomatik karar:
@@ -60,38 +61,39 @@ export function matchBadge(
   m: StockMatchState | undefined,
   mode: 'import' | 'workorder',
 ): { label: string; tone: MatchBadgeTone } {
-  if (!m) return { label: 'Stok eşleşmesi bekleniyor', tone: 'muted' }
+  if (!m) return { label: t('stockMatch.badgeWaiting'), tone: 'muted' }
   if (m.decision?.kind === 'existing') {
     const code = m.decision.code ? ` (${m.decision.code})` : ''
+    const params = { name: m.decision.name, code }
     if (m.decision.consumeStock) {
-      return { label: `Stoktan düşülecek: ${m.decision.name}${code}`, tone: 'ok' }
+      return { label: t('stockMatch.badgeConsume', params), tone: 'ok' }
     }
-    return { label: `Eşleşti: ${m.decision.name}${code}`, tone: 'ok' }
+    return { label: t('stockMatch.badgeMatched', params), tone: 'ok' }
   }
-  if (m.decision?.kind === 'new') return { label: 'Yeni stok ürünü oluşturulacak', tone: 'info' }
-  if (m.decision?.kind === 'skip') return { label: 'Stokla ilişkilendirilmedi', tone: 'muted' }
+  if (m.decision?.kind === 'new') return { label: t('stockMatch.badgeNew'), tone: 'info' }
+  if (m.decision?.kind === 'skip') return { label: t('stockMatch.badgeSkip'), tone: 'muted' }
 
   switch (m.status) {
     case 'multiple':
-      return { label: `${m.candidates.length} aday bulundu — seçin`, tone: 'warn' }
+      return { label: t('stockMatch.badgeMultiple', { n: m.candidates.length }), tone: 'warn' }
     case 'suggested':
       return {
-        label: `Öneri: ${m.candidates[0]?.name ?? ''} — onaylayın`,
+        label: t('stockMatch.badgeSuggest', { name: m.candidates[0]?.name ?? '' }),
         tone: 'warn',
       }
     case 'none':
     default:
       return mode === 'import'
-        ? { label: 'Stokta bulunamadı — yeni ürün? onaylayın', tone: 'warn' }
-        : { label: 'Stokta bulunamadı', tone: 'muted' }
+        ? { label: t('stockMatch.badgeNoneImport'), tone: 'warn' }
+        : { label: t('stockMatch.badgeNoneWo'), tone: 'muted' }
   }
 }
 
 export function candidateReasonLabel(c: MatchCandidate): string {
-  if (c.score >= 90) return 'Kod eşleşti'
-  if (c.score >= 80) return 'Kod kısmen eşleşti'
-  if (c.score >= 60) return 'Benzer ad'
-  return 'Zayıf benzerlik'
+  if (c.score >= 90) return t('stockMatch.reasonCodeExact')
+  if (c.score >= 80) return t('stockMatch.reasonCodePartial')
+  if (c.score >= 60) return t('stockMatch.reasonSimilarName')
+  return t('stockMatch.reasonWeak')
 }
 
 /**

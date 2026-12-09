@@ -41,7 +41,9 @@
     "android": "expo run:android",
     "ios": "expo run:ios",
     "web": "expo start --web",
-    "export:web": "expo export --platform web --output-dir dist && node scripts/patch-web-html.js"
+    "export:web": "expo export --platform web --output-dir dist && node scripts/patch-web-html.js",
+    "export:web:de": "node scripts/export-web-de.js",
+    "build:apk:de": "node scripts/build-apk-de.js"
   },
   "private": true
 }

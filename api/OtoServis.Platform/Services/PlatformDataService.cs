@@ -7,11 +7,9 @@ namespace OtoServis.Platform.Services;
 
 public class PlatformDataService(DbFactory db)
 {
-    public async Task<IReadOnlyList<ShopListItem>> ListShopsAsync(string? search = null)
-    {
-        await using var conn = await db.OpenAsync();
-        var sql = @"
+    private const string ShopListSelectSql = @"
             SELECT s.id AS Id, s.tenant_code AS TenantCode, s.name AS Name, s.city AS City,
+                   s.phone AS Phone, own.OwnerName AS OwnerName, own.OwnerPhone AS OwnerPhone,
                    s.subscription_plan AS SubscriptionPlan, p.label AS PlanLabel,
                    s.max_users AS MaxUsersOverride, p.max_users AS PlanMaxUsers,
                    COALESCE(s.max_users, p.max_users) AS EffectiveMaxUsers,
@@ -21,9 +19,25 @@ public class PlatformDataService(DbFactory db)
                    s.license_expires_at AS LicenseExpiresAt
             FROM dbo.shops s
             INNER JOIN dbo.ref_subscription_plans p ON p.code = s.subscription_plan
-            WHERE 1=1";
+            OUTER APPLY (
+                SELECT TOP 1 u.full_name AS OwnerName, u.phone AS OwnerPhone
+                FROM dbo.shop_users su
+                INNER JOIN dbo.users u ON u.id = su.user_id
+                WHERE su.shop_id = s.id AND su.is_owner = 1
+                ORDER BY su.is_active DESC, u.full_name
+            ) own";
+
+    public async Task<IReadOnlyList<ShopListItem>> ListShopsAsync(string? search = null)
+    {
+        await using var conn = await db.OpenAsync();
+        var sql = ShopListSelectSql + " WHERE 1=1";
         if (!string.IsNullOrWhiteSpace(search))
-            sql += " AND (s.name LIKE @q OR s.tenant_code LIKE @q OR s.city LIKE @q OR s.phone LIKE @q)";
+        {
+            sql += @" AND (
+                s.name LIKE @q OR s.tenant_code LIKE @q OR s.city LIKE @q OR s.phone LIKE @q
+                OR own.OwnerName LIKE @q OR own.OwnerPhone LIKE @q
+            )";
+        }
         sql += " ORDER BY s.created_at DESC";
         var rows = (await conn.QueryAsync<ShopListItem>(sql, new { q = $"%{search?.Trim()}%" })).ToList();
         foreach (var r in rows) ApplyLicenseStatus(r);
@@ -34,17 +48,7 @@ public class PlatformDataService(DbFactory db)
     {
         await using var conn = await db.OpenAsync();
         var row = await conn.QuerySingleOrDefaultAsync<ShopListItem>(
-            @"SELECT s.id AS Id, s.tenant_code AS TenantCode, s.name AS Name, s.city AS City,
-                     s.subscription_plan AS SubscriptionPlan, p.label AS PlanLabel,
-                     s.max_users AS MaxUsersOverride, p.max_users AS PlanMaxUsers,
-                     COALESCE(s.max_users, p.max_users) AS EffectiveMaxUsers,
-                     (SELECT COUNT(1) FROM dbo.shop_users su WHERE su.shop_id = s.id AND su.is_active = 1) AS ActiveUsers,
-                     CAST(s.is_active AS bit) AS IsActive, s.created_at AS CreatedAt,
-                     ISNULL(s.license_type, N'unlimited') AS LicenseType,
-                     s.license_expires_at AS LicenseExpiresAt
-              FROM dbo.shops s
-              INNER JOIN dbo.ref_subscription_plans p ON p.code = s.subscription_plan
-              WHERE s.id = @shopId",
+            ShopListSelectSql + " WHERE s.id = @shopId",
             new { shopId });
         if (row is not null) ApplyLicenseStatus(row);
         return row;

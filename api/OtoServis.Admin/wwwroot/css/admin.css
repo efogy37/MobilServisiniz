@@ -136,7 +136,86 @@ body {
 .badge-bekliyor { background: #fff3cd; color: #856404; }
 .badge-islemde { background: #cfe2ff; color: #084298; }
 .badge-tamamlandi { background: #d1e7dd; color: #0f5132; }
+.badge-odeme_tamamlandi { background: #cff4fc; color: #055160; }
 .badge-teslim_edildi { background: #e2e3e5; color: #41464b; }
+.badge-iptal { background: #f8d7da; color: #842029; }
+
+.stat-card .value.value-sm {
+    font-size: 1.35rem;
+}
+
+.stat-card .stat-sub {
+    margin-top: .35rem;
+    font-size: .78rem;
+    color: #8a97ab;
+    font-weight: 600;
+}
+
+.stat-card-accent {
+    border-color: #f0d2b8;
+    background: linear-gradient(180deg, #fff, #fff8f2);
+}
+
+.stat-card-accent .value {
+    color: var(--os-accent);
+}
+
+.stat-card-warn {
+    border-color: #f5c2c7;
+    background: linear-gradient(180deg, #fff, #fff5f5);
+}
+
+.stat-card-warn .value {
+    color: #b02a37;
+}
+
+.panel-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: .9rem 1rem;
+    border-bottom: 1px solid #eef2f8;
+}
+
+.panel-head a {
+    color: var(--os-primary);
+    text-decoration: none;
+    font-weight: 700;
+}
+
+.dash-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+}
+
+.dash-list li {
+    padding: .85rem 1rem;
+    border-bottom: 1px solid #f0f3f8;
+}
+
+.dash-list li:last-child {
+    border-bottom: 0;
+}
+
+.dash-list-overdue {
+    border-left: 3px solid var(--os-accent);
+}
+
+.receivables-table .row-overdue td:first-child {
+    box-shadow: inset 3px 0 0 var(--os-accent);
+}
+
+.nav-pills .nav-link {
+    font-weight: 700;
+    color: #4a5b76;
+    background: #eef2f8;
+}
+
+.nav-pills .nav-link.active {
+    background: var(--os-primary);
+    color: #fff;
+}
 
 .report-link-card {
     text-decoration: none;

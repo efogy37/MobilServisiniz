@@ -33,15 +33,376 @@ public class AdminDataService(DbFactory db, TenantContext tenant)
             user.GetShopName() ?? "");
     }
 
+    private const int OverdueDays = 7;
+
+    private static readonly Dictionary<string, string> PayMethodLabels = new()
+    {
+        ["nakit"] = "Nakit",
+        ["kart"] = "Kart",
+        ["havale"] = "Havale",
+        ["diger"] = "Diğer",
+    };
+
     public async Task<DashboardViewModel?> GetDashboardAsync()
     {
         await using var conn = await db.OpenAsync();
-        return await conn.QuerySingleOrDefaultAsync<DashboardViewModel>(
+        var baseDash = await conn.QuerySingleOrDefaultAsync<DashboardViewModel>(
             @"SELECT shop_name AS ShopName, waiting AS Waiting, in_progress AS InProgress,
                      customers AS Customers, vehicles AS Vehicles, staff_count AS StaffCount,
                      low_stock AS LowStock
               FROM dbo.vw_ShopDashboard WHERE shop_id = @ShopId",
             new { ShopId });
+        if (baseDash is null) return null;
+
+        var turkeyNow = DateTime.UtcNow.AddHours(3);
+        var today = turkeyNow.Date;
+        var (todayFromUtc, todayToUtc) = TurkeyDateRange(today, today);
+        var weekEnd = today.AddDays(6);
+        var (weekFromUtc, weekToUtc) = TurkeyDateRange(today, weekEnd);
+        var overdueBeforeUtc = DateTime.UtcNow.AddDays(-OverdueDays);
+
+        var kpi = await conn.QuerySingleAsync<dynamic>(
+            @"SELECT
+                ISNULL(SUM(CASE WHEN t.grand_total - t.paid_total > 0.009 AND wo.status <> N'iptal'
+                    THEN t.grand_total - t.paid_total ELSE 0 END), 0) AS OpenReceivableTotal,
+                ISNULL(SUM(CASE WHEN t.grand_total - t.paid_total > 0.009 AND wo.status <> N'iptal'
+                    THEN 1 ELSE 0 END), 0) AS OpenReceivableCount,
+                ISNULL(SUM(CASE WHEN t.grand_total - t.paid_total > 0.009 AND wo.status <> N'iptal'
+                    AND wo.opened_at < @overdueBeforeUtc THEN 1 ELSE 0 END), 0) AS OverdueReceivableCount,
+                ISNULL(SUM(CASE WHEN wo.status IN (N'bekliyor', N'islemde') THEN 1 ELSE 0 END), 0) AS ActiveInShopCount
+              FROM dbo.work_orders wo
+              INNER JOIN dbo.vw_WorkOrderTotals t ON t.id = wo.id
+              WHERE wo.shop_id = @ShopId",
+            new { ShopId, overdueBeforeUtc });
+
+        baseDash.OpenReceivableTotal = (decimal)kpi.OpenReceivableTotal;
+        baseDash.OpenReceivableCount = (int)kpi.OpenReceivableCount;
+        baseDash.OverdueReceivableCount = (int)kpi.OverdueReceivableCount;
+        baseDash.ActiveInShopCount = (int)kpi.ActiveInShopCount;
+
+        baseDash.AppointmentsToday = await conn.ExecuteScalarAsync<int>(
+            @"SELECT COUNT(*) FROM dbo.appointments
+              WHERE shop_id = @ShopId
+                AND status IN (N'bekliyor', N'onaylandi')
+                AND scheduled_at >= @todayFromUtc AND scheduled_at < @todayToUtc",
+            new { ShopId, todayFromUtc, todayToUtc });
+
+        baseDash.AppointmentsWeek = await conn.ExecuteScalarAsync<int>(
+            @"SELECT COUNT(*) FROM dbo.appointments
+              WHERE shop_id = @ShopId
+                AND status IN (N'bekliyor', N'onaylandi')
+                AND scheduled_at >= @weekFromUtc AND scheduled_at < @weekToUtc",
+            new { ShopId, weekFromUtc, weekToUtc });
+
+        baseDash.InShopRows = (await conn.QueryAsync<DashboardWorkOrderRow>(
+            @"SELECT TOP 8
+                wo.id AS WorkOrderId, wo.order_no AS OrderNo, v.plate AS Plate,
+                c.full_name AS CustomerName, c.phone AS CustomerPhone, wo.status AS Status,
+                t.grand_total AS GrandTotal, t.paid_total AS PaidTotal, wo.opened_at AS OpenedAt,
+                DATEDIFF(DAY, wo.opened_at, SYSUTCDATETIME()) AS DaysOpen
+              FROM dbo.work_orders wo
+              INNER JOIN dbo.vw_WorkOrderTotals t ON t.id = wo.id
+              INNER JOIN dbo.vehicles v ON v.id = wo.vehicle_id
+              INNER JOIN dbo.customers c ON c.id = wo.customer_id
+              WHERE wo.shop_id = @ShopId AND wo.status IN (N'bekliyor', N'islemde', N'tamamlandi')
+              ORDER BY
+                CASE wo.status WHEN N'bekliyor' THEN 0 WHEN N'islemde' THEN 1 ELSE 2 END,
+                wo.opened_at ASC",
+            new { ShopId })).ToList();
+
+        baseDash.OverdueRows = (await conn.QueryAsync<DashboardWorkOrderRow>(
+            @"SELECT TOP 8
+                wo.id AS WorkOrderId, wo.order_no AS OrderNo, v.plate AS Plate,
+                c.full_name AS CustomerName, c.phone AS CustomerPhone, wo.status AS Status,
+                t.grand_total AS GrandTotal, t.paid_total AS PaidTotal, wo.opened_at AS OpenedAt,
+                DATEDIFF(DAY, wo.opened_at, SYSUTCDATETIME()) AS DaysOpen
+              FROM dbo.work_orders wo
+              INNER JOIN dbo.vw_WorkOrderTotals t ON t.id = wo.id
+              INNER JOIN dbo.vehicles v ON v.id = wo.vehicle_id
+              INNER JOIN dbo.customers c ON c.id = wo.customer_id
+              WHERE wo.shop_id = @ShopId
+                AND wo.status <> N'iptal'
+                AND t.grand_total - t.paid_total > 0.009
+                AND wo.opened_at < @overdueBeforeUtc
+              ORDER BY wo.opened_at ASC",
+            new { ShopId, overdueBeforeUtc })).ToList();
+
+        baseDash.AppointmentRows = (await conn.QueryAsync<DashboardAppointmentRow>(
+            @"SELECT TOP 8
+                a.id AS Id, a.scheduled_at AS ScheduledAt, a.status AS Status,
+                c.full_name AS CustomerName, c.phone AS CustomerPhone,
+                v.plate AS Plate, a.subject AS Subject
+              FROM dbo.appointments a
+              INNER JOIN dbo.customers c ON c.id = a.customer_id
+              LEFT JOIN dbo.vehicles v ON v.id = a.vehicle_id
+              WHERE a.shop_id = @ShopId
+                AND a.status IN (N'bekliyor', N'onaylandi')
+                AND a.scheduled_at >= @weekFromUtc AND a.scheduled_at < @weekToUtc
+              ORDER BY a.scheduled_at ASC",
+            new { ShopId, weekFromUtc, weekToUtc })).ToList();
+
+        return baseDash;
+    }
+
+    public async Task<ReceivablesIndexViewModel> GetReceivablesAsync(
+        string? tab,
+        string? search,
+        DateTime? from,
+        DateTime? to,
+        string? sort)
+    {
+        tab = (tab ?? "open").Trim().ToLowerInvariant();
+        if (tab is not ("open" or "shop" or "overdue" or "today" or "appointments" or "paid"))
+            tab = "open";
+        sort = (sort ?? "remaining").Trim().ToLowerInvariant();
+        if (sort is not ("remaining" or "oldest" or "plate"))
+            sort = "remaining";
+
+        var (fromUtc, toUtc) = TurkeyDateRange(from, to);
+        var turkeyNow = DateTime.UtcNow.AddHours(3);
+        var today = turkeyNow.Date;
+        var (todayFromUtc, todayToUtc) = TurkeyDateRange(today, today);
+        var weekEnd = today.AddDays(6);
+        var (weekFromUtc, weekToUtc) = TurkeyDateRange(today, weekEnd);
+        var overdueBeforeUtc = DateTime.UtcNow.AddDays(-OverdueDays);
+
+        await using var conn = await db.OpenAsync();
+
+        var sql = @"
+            SELECT
+                wo.id AS WorkOrderId, wo.order_no AS OrderNo, v.plate AS Plate,
+                c.full_name AS CustomerName, c.phone AS CustomerPhone, wo.status AS Status,
+                wo.opened_at AS OpenedAt, t.grand_total AS GrandTotal, t.paid_total AS PaidTotal,
+                lp.last_paid_at AS LastPaidAt,
+                DATEDIFF(DAY, wo.opened_at, SYSUTCDATETIME()) AS DaysOpen,
+                CASE WHEN t.grand_total - t.paid_total > 0.009
+                          AND wo.opened_at < @overdueBeforeUtc THEN CAST(1 AS bit)
+                     ELSE CAST(0 AS bit) END AS IsOverdue
+            FROM dbo.work_orders wo
+            INNER JOIN dbo.vw_WorkOrderTotals t ON t.id = wo.id
+            INNER JOIN dbo.vehicles v ON v.id = wo.vehicle_id
+            INNER JOIN dbo.customers c ON c.id = wo.customer_id
+            OUTER APPLY (
+                SELECT MAX(p.paid_at) AS last_paid_at
+                FROM dbo.payments p
+                WHERE p.work_order_id = wo.id AND p.shop_id = wo.shop_id
+            ) lp
+            WHERE wo.shop_id = @ShopId AND wo.status <> N'iptal'";
+
+        switch (tab)
+        {
+            case "open":
+                sql += " AND t.grand_total - t.paid_total > 0.009";
+                break;
+            case "shop":
+                sql += " AND wo.status IN (N'bekliyor', N'islemde', N'tamamlandi')";
+                break;
+            case "overdue":
+                sql += " AND t.grand_total - t.paid_total > 0.009 AND wo.opened_at < @overdueBeforeUtc";
+                break;
+            case "today":
+                sql += " AND EXISTS (SELECT 1 FROM dbo.payments p WHERE p.work_order_id = wo.id AND p.shop_id = wo.shop_id AND p.paid_at >= @todayFromUtc AND p.paid_at < @todayToUtc)";
+                break;
+            case "appointments":
+                sql += @" AND EXISTS (
+                    SELECT 1 FROM dbo.appointments a
+                    WHERE a.shop_id = wo.shop_id
+                      AND a.status IN (N'bekliyor', N'onaylandi')
+                      AND a.scheduled_at >= @weekFromUtc AND a.scheduled_at < @weekToUtc
+                      AND (a.vehicle_id = wo.vehicle_id OR a.customer_id = wo.customer_id OR a.work_order_id = wo.id)
+                ) AND t.grand_total - t.paid_total > 0.009";
+                break;
+            case "paid":
+                sql += " AND t.grand_total - t.paid_total <= 0.009 AND t.paid_total > 0";
+                break;
+        }
+
+        if (fromUtc.HasValue) sql += " AND wo.opened_at >= @fromUtc";
+        if (toUtc.HasValue) sql += " AND wo.opened_at < @toUtc";
+        if (!string.IsNullOrWhiteSpace(search))
+            sql += " AND (v.plate LIKE @q OR c.full_name LIKE @q OR c.phone LIKE @q OR CAST(wo.order_no AS nvarchar(20)) LIKE @q)";
+
+        sql += sort switch
+        {
+            "oldest" => " ORDER BY wo.opened_at ASC",
+            "plate" => " ORDER BY v.plate ASC",
+            _ => " ORDER BY (t.grand_total - t.paid_total) DESC, wo.opened_at ASC",
+        };
+
+        var rows = (await conn.QueryAsync<ReceivableRow>(sql, new
+        {
+            ShopId,
+            overdueBeforeUtc,
+            todayFromUtc,
+            todayToUtc,
+            weekFromUtc,
+            weekToUtc,
+            fromUtc,
+            toUtc,
+            q = $"%{search?.Trim()}%",
+        })).ToList();
+
+        var payInfo = await GetShopPaymentInfoAsync(conn);
+
+        return new ReceivablesIndexViewModel
+        {
+            Tab = tab,
+            Search = search,
+            DateFrom = from,
+            DateTo = to,
+            Sort = sort,
+            Rows = rows,
+            Count = rows.Count,
+            TotalGrand = rows.Sum(r => r.GrandTotal),
+            TotalPaid = rows.Sum(r => r.PaidTotal),
+            TotalRemaining = rows.Sum(r => r.Remaining),
+            ShopIban = payInfo.BankIban,
+            ShopAccountHolder = payInfo.AccountHolder,
+            ShopBankName = payInfo.BankName,
+            ShopName = payInfo.ShopName ?? tenant.ShopName,
+            Payment = new RecordWorkOrderPaymentViewModel(),
+        };
+    }
+
+    public async Task<IReadOnlyList<WorkOrderPaymentHistoryItem>> GetWorkOrderPaymentsAsync(Guid woId)
+    {
+        await using var conn = await db.OpenAsync();
+        var rows = await conn.QueryAsync<WorkOrderPaymentHistoryItem>(
+            @"SELECT p.id AS Id, p.amount AS Amount, p.method AS Method, p.paid_at AS PaidAt,
+                     u.full_name AS ReceivedByName
+              FROM dbo.payments p
+              LEFT JOIN dbo.users u ON u.id = p.received_by
+              WHERE p.work_order_id = @woId AND p.shop_id = @ShopId
+              ORDER BY p.paid_at DESC",
+            new { woId, ShopId });
+        return rows.ToList();
+    }
+
+    public async Task<(bool Ok, string? Error, decimal? Remaining)> AddWorkOrderPaymentAsync(
+        Guid woId, decimal amount, string? method)
+    {
+        if (amount <= 0)
+            return (false, "Ödeme tutarı 0'dan büyük olmalı.", null);
+
+        var payMethod = NormalizePayMethod(method);
+        if (payMethod is null)
+            return (false, "Geçersiz ödeme yöntemi.", null);
+
+        await using var conn = await db.OpenAsync();
+        await using var tx = await conn.BeginTransactionAsync();
+
+        var wo = await conn.QuerySingleOrDefaultAsync<dynamic>(
+            @"SELECT wo.id, wo.status AS Status, wo.customer_id AS CustomerId, wo.vehicle_id AS VehicleId,
+                     v.plate AS Plate, t.grand_total AS GrandTotal, t.paid_total AS PaidTotal
+              FROM dbo.work_orders wo
+              INNER JOIN dbo.vw_WorkOrderTotals t ON t.id = wo.id
+              INNER JOIN dbo.vehicles v ON v.id = wo.vehicle_id
+              WHERE wo.id = @woId AND wo.shop_id = @ShopId",
+            new { woId, ShopId }, tx);
+
+        if (wo is null)
+            return (false, "İş emri bulunamadı.", null);
+
+        if ((string)wo.Status == "iptal")
+            return (false, "İptal edilmiş iş emrine ödeme alınamaz.", null);
+
+        var remaining = Math.Round((decimal)wo.GrandTotal - (decimal)wo.PaidTotal, 2);
+        if (remaining <= 0)
+            return (false, "Bu iş emrinde kalan ödeme yok.", 0m);
+        if (amount > remaining)
+            return (false, $"Kalan tutardan ({remaining:0.##} ₺) fazla ödeme alınamaz.", remaining);
+
+        var paymentId = Guid.NewGuid();
+        await conn.ExecuteAsync(
+            @"INSERT INTO dbo.payments (id, shop_id, work_order_id, amount, method, received_by)
+              VALUES (@paymentId, @ShopId, @woId, @amount, @payMethod, @UserId)",
+            new { paymentId, ShopId, woId, amount, payMethod, UserId = tenant.UserId }, tx);
+
+        await SyncWorkOrderPaymentStatusAsync(conn, woId, (string)wo.Status, tx);
+
+        var label = PayMethodLabels.GetValueOrDefault(payMethod, payMethod);
+        try
+        {
+            await conn.ExecuteAsync(
+                @"INSERT INTO dbo.audit_log
+                    (shop_id, user_id, action, entity_type, entity_id, customer_id, vehicle_id, description)
+                  VALUES
+                    (@ShopId, @UserId, N'created', N'payment', @paymentId, @CustomerId, @VehicleId, @Description)",
+                new
+                {
+                    ShopId,
+                    UserId = tenant.UserId,
+                    paymentId,
+                    CustomerId = (Guid)wo.CustomerId,
+                    VehicleId = (Guid)wo.VehicleId,
+                    Description = $"Tahsilat alındı: {amount:0.##} ₺ ({label}) — {(string)wo.Plate}",
+                }, tx);
+        }
+        catch
+        {
+            /* audit asla ana akışı bozmasın */
+        }
+
+        await tx.CommitAsync();
+
+        var newRemaining = Math.Round(remaining - amount, 2);
+        return (true, null, newRemaining);
+    }
+
+    private static string? NormalizePayMethod(string? method)
+    {
+        var m = string.IsNullOrWhiteSpace(method) ? "nakit" : method.Trim().ToLowerInvariant();
+        return m is "nakit" or "kart" or "havale" or "diger" ? m : null;
+    }
+
+    private async Task SyncWorkOrderPaymentStatusAsync(
+        Microsoft.Data.SqlClient.SqlConnection conn,
+        Guid woId,
+        string previousStatus,
+        System.Data.Common.DbTransaction tx)
+    {
+        if (previousStatus == "teslim_edildi") return;
+
+        var row = await conn.QuerySingleOrDefaultAsync<dynamic>(
+            @"SELECT wo.status AS Status, t.grand_total AS GrandTotal, t.paid_total AS PaidTotal
+              FROM dbo.work_orders wo
+              INNER JOIN dbo.vw_WorkOrderTotals t ON t.id = wo.id
+              WHERE wo.id = @woId AND wo.shop_id = @ShopId",
+            new { woId, ShopId }, tx);
+        if (row is null) return;
+
+        var status = (string)row.Status;
+        if (status == "teslim_edildi") return;
+
+        var remaining = Math.Round((decimal)row.GrandTotal - (decimal)row.PaidTotal, 2);
+        if (remaining <= 0 && status == "tamamlandi")
+        {
+            await conn.ExecuteAsync(
+                @"UPDATE dbo.work_orders
+                  SET status = N'odeme_tamamlandi', updated_at = SYSUTCDATETIME()
+                  WHERE id = @woId AND shop_id = @ShopId",
+                new { woId, ShopId }, tx);
+        }
+        else if (remaining > 0 && status == "odeme_tamamlandi")
+        {
+            await conn.ExecuteAsync(
+                @"UPDATE dbo.work_orders
+                  SET status = N'tamamlandi', updated_at = SYSUTCDATETIME()
+                  WHERE id = @woId AND shop_id = @ShopId",
+                new { woId, ShopId }, tx);
+        }
+    }
+
+    private async Task<(string? ShopName, string? BankIban, string? BankName, string? AccountHolder)> GetShopPaymentInfoAsync(
+        Microsoft.Data.SqlClient.SqlConnection conn)
+    {
+        var row = await conn.QuerySingleOrDefaultAsync<dynamic>(
+            @"SELECT name AS ShopName, bank_iban AS BankIban, bank_name AS BankName,
+                     account_holder AS AccountHolder
+              FROM dbo.shops WHERE id = @ShopId",
+            new { ShopId });
+        if (row is null) return (tenant.ShopName, null, null, null);
+        return ((string?)row.ShopName, (string?)row.BankIban, (string?)row.BankName, (string?)row.AccountHolder);
     }
 
     public async Task<IReadOnlyList<CustomerListItem>> GetCustomersAsync(string? search)

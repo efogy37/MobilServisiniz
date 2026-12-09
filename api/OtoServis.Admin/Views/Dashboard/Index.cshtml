@@ -1,11 +1,32 @@
 @model DashboardViewModel
 @{
     ViewData["Title"] = "Dashboard";
+    var shopRole = User.FindFirst("shop_role")?.Value;
+    var canFinance = shopRole == "admin" || shopRole == "usta";
+    string StatusBadge(string status) => $"badge-status badge-{status}";
+    string StatusLabel(string status) => status switch
+    {
+        "bekliyor" => "Bekliyor",
+        "islemde" => "İşlemde",
+        "tamamlandi" => "Servis Tamamlandı",
+        "odeme_tamamlandi" => "Ödeme Tamamlandı",
+        "teslim_edildi" => "Teslim Edildi",
+        "iptal" => "İptal",
+        _ => status
+    };
 }
 
-<div class="mb-4">
-    <h1 class="page-title">@Model.ShopName</h1>
-    <p class="text-muted mb-0">Servis özeti ve hızlı metrikler</p>
+<div class="mb-4 d-flex flex-wrap justify-content-between align-items-start gap-2">
+    <div>
+        <h1 class="page-title">@Model.ShopName</h1>
+        <p class="text-muted mb-0">Tahsilat ve yaklaşan iş özeti</p>
+    </div>
+    @if (canFinance)
+    {
+        <a asp-controller="Receivables" asp-action="Index" class="btn btn-primary" style="background:#2f4a86;border:0">
+            Tahsilatlara Git
+        </a>
+    }
 </div>
 
 @if (ViewData["Error"] is string err)
@@ -14,68 +35,196 @@
 }
 
 <div class="row g-3 mb-4">
-    <div class="col-md-4 col-lg-2">
+    <div class="col-6 col-md-4 col-xl-2">
         <div class="stat-card">
             <div class="label">Bekleyen</div>
             <div class="value">@Model.Waiting</div>
         </div>
     </div>
-    <div class="col-md-4 col-lg-2">
+    <div class="col-6 col-md-4 col-xl-2">
         <div class="stat-card">
             <div class="label">İşlemde</div>
             <div class="value">@Model.InProgress</div>
         </div>
     </div>
+    <div class="col-6 col-md-4 col-xl-2">
+        <div class="stat-card">
+            <div class="label">Serviste aktif</div>
+            <div class="value">@Model.ActiveInShopCount</div>
+        </div>
+    </div>
+    <div class="col-6 col-md-4 col-xl-2">
+        <div class="stat-card stat-card-accent">
+            <div class="label">Açık alacak</div>
+            <div class="value value-sm">@Model.OpenReceivableTotal.ToString("N0") ₺</div>
+            <div class="stat-sub">@Model.OpenReceivableCount iş emri</div>
+        </div>
+    </div>
+    <div class="col-6 col-md-4 col-xl-2">
+        <div class="stat-card @(Model.OverdueReceivableCount > 0 ? "stat-card-warn" : "")">
+            <div class="label">Gecikmiş alacak</div>
+            <div class="value">@Model.OverdueReceivableCount</div>
+            <div class="stat-sub">7+ gün açık</div>
+        </div>
+    </div>
+    <div class="col-6 col-md-4 col-xl-2">
+        <div class="stat-card">
+            <div class="label">Randevu</div>
+            <div class="value">@Model.AppointmentsToday</div>
+            <div class="stat-sub">Bu hafta @Model.AppointmentsWeek</div>
+        </div>
+    </div>
+</div>
+
+@if (canFinance)
+{
+<div class="row g-3 mb-4">
+    <div class="col-lg-4">
+        <div class="card-panel h-100">
+            <div class="panel-head">
+                <h2 class="h6 fw-bold mb-0">Serviste</h2>
+                <a class="small" asp-controller="Receivables" asp-action="Index" asp-route-tab="shop">Tümü</a>
+            </div>
+            @if (Model.InShopRows.Count == 0)
+            {
+                <p class="text-muted small px-3 py-3 mb-0">Serviste bekleyen iş yok.</p>
+            }
+            else
+            {
+                <ul class="dash-list">
+                @foreach (var row in Model.InShopRows)
+                {
+                    <li>
+                        <a class="text-decoration-none text-reset d-block"
+                           asp-controller="Receivables" asp-action="Index" asp-route-tab="shop" asp-route-q="@row.Plate">
+                            <div class="d-flex justify-content-between gap-2">
+                                <div>
+                                    <div class="fw-bold">@row.Plate</div>
+                                    <div class="text-muted small">@row.CustomerName · #@row.OrderNo</div>
+                                </div>
+                                <div class="text-end">
+                                    <span class="@StatusBadge(row.Status)">@StatusLabel(row.Status)</span>
+                                    @if (row.Remaining > 0)
+                                    {
+                                        <div class="small text-warning fw-semibold mt-1">@row.Remaining.ToString("N2") ₺</div>
+                                    }
+                                </div>
+                            </div>
+                        </a>
+                    </li>
+                }
+                </ul>
+            }
+        </div>
+    </div>
+    <div class="col-lg-4">
+        <div class="card-panel h-100">
+            <div class="panel-head">
+                <h2 class="h6 fw-bold mb-0">Gecikmiş alacak</h2>
+                <a class="small" asp-controller="Receivables" asp-action="Index" asp-route-tab="overdue">Tümü</a>
+            </div>
+            @if (Model.OverdueRows.Count == 0)
+            {
+                <p class="text-muted small px-3 py-3 mb-0">Gecikmiş açık alacak yok.</p>
+            }
+            else
+            {
+                <ul class="dash-list">
+                @foreach (var row in Model.OverdueRows)
+                {
+                    <li class="dash-list-overdue">
+                        <a class="text-decoration-none text-reset d-block"
+                           asp-controller="Receivables" asp-action="Index" asp-route-tab="overdue" asp-route-q="@row.Plate">
+                            <div class="d-flex justify-content-between gap-2">
+                                <div>
+                                    <div class="fw-bold">@row.Plate</div>
+                                    <div class="text-muted small">@row.CustomerName · @row.DaysOpen gün</div>
+                                </div>
+                                <div class="text-end fw-semibold text-warning">@row.Remaining.ToString("N2") ₺</div>
+                            </div>
+                        </a>
+                    </li>
+                }
+                </ul>
+            }
+        </div>
+    </div>
+    <div class="col-lg-4">
+        <div class="card-panel h-100">
+            <div class="panel-head">
+                <h2 class="h6 fw-bold mb-0">Yaklaşan randevu</h2>
+                <a class="small" asp-controller="Receivables" asp-action="Index" asp-route-tab="appointments">İlgili alacaklar</a>
+            </div>
+            @if (Model.AppointmentRows.Count == 0)
+            {
+                <p class="text-muted small px-3 py-3 mb-0">Önümüzdeki 7 günde randevu yok.</p>
+            }
+            else
+            {
+                <ul class="dash-list">
+                @foreach (var row in Model.AppointmentRows)
+                {
+                    <li>
+                        <div class="d-flex justify-content-between gap-2">
+                            <div>
+                                <div class="fw-bold">@row.ScheduledAt.ToLocalTime().ToString("dd.MM HH:mm")</div>
+                                <div class="text-muted small">
+                                    @row.CustomerName
+                                    @if (!string.IsNullOrWhiteSpace(row.Plate))
+                                    {
+                                        <span>· @row.Plate</span>
+                                    }
+                                </div>
+                                @if (!string.IsNullOrWhiteSpace(row.Subject))
+                                {
+                                    <div class="small">@row.Subject</div>
+                                }
+                            </div>
+                        </div>
+                    </li>
+                }
+                </ul>
+            }
+        </div>
+    </div>
+</div>
+}
+
+<div class="row g-3">
     <div class="col-md-4 col-lg-2">
         <div class="stat-card">
             <div class="label">Müşteri</div>
-            <div class="value">@Model.Customers</div>
+            <div class="value value-sm">@Model.Customers</div>
         </div>
     </div>
     <div class="col-md-4 col-lg-2">
         <div class="stat-card">
             <div class="label">Araç</div>
-            <div class="value">@Model.Vehicles</div>
+            <div class="value value-sm">@Model.Vehicles</div>
         </div>
     </div>
     <div class="col-md-4 col-lg-2">
         <div class="stat-card">
             <div class="label">Personel</div>
-            <div class="value">@Model.StaffCount</div>
+            <div class="value value-sm">@Model.StaffCount</div>
         </div>
     </div>
     <div class="col-md-4 col-lg-2">
         <div class="stat-card">
-            <div class="label">Düşük Stok</div>
-            <div class="value text-danger">@Model.LowStock</div>
+            <div class="label">Düşük stok</div>
+            <div class="value value-sm text-danger">@Model.LowStock</div>
         </div>
     </div>
-</div>
-
-<div class="row g-3">
-    @{
-        var shopRole = User.FindFirst("shop_role")?.Value;
-        var canSeeReports = shopRole == "admin" || shopRole == "usta";
-    }
-    @if (canSeeReports)
+    @if (canFinance)
     {
-    <div class="col-lg-6">
-        <div class="card-panel p-4">
-            <h2 class="h5 fw-bold mb-3">Raporlar</h2>
-            <p class="text-muted small">Detaylı raporlar ve gelir analizleri için raporlar bölümünü kullanın.</p>
-            <a asp-controller="Reports" asp-action="Index" class="btn btn-primary" style="background:#2f4a86;border:0">
-                Raporlara Git
-            </a>
+    <div class="col-md-4 col-lg-4">
+        <div class="card-panel p-3 h-100 d-flex align-items-center justify-content-between gap-2">
+            <div>
+                <div class="fw-bold">Raporlar</div>
+                <div class="text-muted small">Gelir, iş emri, müşteri analizi</div>
+            </div>
+            <a asp-controller="Reports" asp-action="Index" class="btn btn-sm btn-outline-primary">Aç</a>
         </div>
     </div>
     }
-    <div class="col-lg-6">
-        <div class="card-panel p-4">
-            <h2 class="h5 fw-bold mb-3">Müşteriler</h2>
-            <p class="text-muted small">Müşteri ekleme, düzenleme ve arama.</p>
-            <a asp-controller="Customers" asp-action="Index" class="btn btn-outline-primary">
-                Müşteri Yönetimi
-            </a>
-        </div>
-    </div>
 </div>

@@ -2,14 +2,14 @@
   "expo": {
     "name": "MobilServisiniz",
     "slug": "mobilservisiniz",
-    "version": "1.0.39",
+    "version": "1.0.47",
     "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.otoservis.app",
-      "buildNumber": "1",
+      "bundleIdentifier": "com.efogy.mobilservisiniz",
+      "buildNumber": "51",
       "infoPlist": {
         "NSAppTransportSecurity": {
           "NSAllowsArbitraryLoads": true
@@ -20,7 +20,7 @@
     },
     "android": {
       "package": "com.efogy.mobilservisiniz",
-      "versionCode": 43,
+      "versionCode": 51,
       "softwareKeyboardLayoutMode": "resize",
       "adaptiveIcon": {
         "backgroundColor": "#1e3a6e",

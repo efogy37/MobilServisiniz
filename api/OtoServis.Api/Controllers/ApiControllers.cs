@@ -113,6 +113,139 @@ public class AuthController(AuthService auth) : ControllerBase
 }
 
 [ApiController]
+[Route("api/account")]
+[Authorize]
+public class AccountController(DataService data) : ControllerBase
+{
+    [HttpGet]
+    public async Task<ActionResult<AccountProfileDto>> Get()
+    {
+        var profile = await data.GetAccountProfileAsync();
+        return profile is null ? NotFound() : Ok(profile);
+    }
+
+    [HttpPut]
+    public async Task<ActionResult<AccountProfileDto>> Update([FromBody] UpdateAccountProfileRequest req)
+    {
+        try
+        {
+            var profile = await data.UpdateAccountProfileAsync(req);
+            return profile is null ? NotFound() : Ok(profile);
+        }
+        catch (InvalidOperationException ex) { return BadRequest(new { error = ex.Message }); }
+        catch (Microsoft.Data.SqlClient.SqlException ex) when (ex.Number is 2601 or 2627)
+        {
+            return Conflict(new { error = "Bu telefon veya kullanıcı adı zaten kayıtlı." });
+        }
+    }
+
+    [HttpPost("password")]
+    public async Task<ActionResult> ChangePassword([FromBody] ChangePasswordRequest req)
+    {
+        try
+        {
+            await data.ChangeOwnPasswordAsync(req);
+            return NoContent();
+        }
+        catch (InvalidOperationException ex) { return BadRequest(new { error = ex.Message }); }
+    }
+}
+
+[ApiController]
+[Route("api/shopusers")]
+[Authorize]
+public class ShopUsersController(DataService data) : ControllerBase
+{
+    private ObjectResult ShopAdminRequired() =>
+        StatusCode(StatusCodes.Status403Forbidden, new { error = "Bu işlem için yönetici yetkisi gerekir." });
+
+    [HttpGet]
+    public async Task<ActionResult<ShopUsersReportDto>> List()
+    {
+        try { return Ok(await data.GetShopUsersAsync()); }
+        catch (UnauthorizedAccessException) { return ShopAdminRequired(); }
+    }
+
+    [HttpPost]
+    public async Task<ActionResult<ShopUserDto>> Create([FromBody] CreateShopUserRequest req)
+    {
+        try { return Ok(await data.CreateShopUserAsync(req)); }
+        catch (UnauthorizedAccessException) { return ShopAdminRequired(); }
+        catch (PlanLimitExceededException ex) { return ex.ToActionResult(); }
+        catch (InvalidOperationException ex) { return BadRequest(new { error = ex.Message }); }
+        catch (Microsoft.Data.SqlClient.SqlException ex) when (ex.Number is 2601 or 2627)
+        {
+            return Conflict(new { error = "Bu telefon veya kullanıcı adı zaten kayıtlı." });
+        }
+    }
+
+    [HttpPut("{userId:guid}")]
+    public async Task<ActionResult<ShopUserDto>> Update(Guid userId, [FromBody] UpdateShopUserRequest req)
+    {
+        try
+        {
+            var row = await data.UpdateShopUserAsync(userId, req);
+            return row is null ? NotFound() : Ok(row);
+        }
+        catch (UnauthorizedAccessException) { return ShopAdminRequired(); }
+        catch (InvalidOperationException ex) { return BadRequest(new { error = ex.Message }); }
+        catch (Microsoft.Data.SqlClient.SqlException ex) when (ex.Number is 2601 or 2627)
+        {
+            return Conflict(new { error = "Bu telefon veya kullanıcı adı zaten kayıtlı." });
+        }
+    }
+
+    [HttpPost("{userId:guid}/password")]
+    public async Task<ActionResult> ResetPassword(Guid userId, [FromBody] ResetShopUserPasswordRequest req)
+    {
+        try
+        {
+            await data.ResetShopUserPasswordAsync(userId, req.NewPassword);
+            return NoContent();
+        }
+        catch (UnauthorizedAccessException) { return ShopAdminRequired(); }
+        catch (InvalidOperationException ex) { return BadRequest(new { error = ex.Message }); }
+    }
+
+    [HttpPost("{userId:guid}/activate")]
+    public async Task<ActionResult> Activate(Guid userId)
+    {
+        try
+        {
+            await data.SetShopUserActiveAsync(userId, true);
+            return NoContent();
+        }
+        catch (UnauthorizedAccessException) { return ShopAdminRequired(); }
+        catch (PlanLimitExceededException ex) { return ex.ToActionResult(); }
+        catch (InvalidOperationException ex) { return BadRequest(new { error = ex.Message }); }
+    }
+
+    [HttpPost("{userId:guid}/deactivate")]
+    public async Task<ActionResult> Deactivate(Guid userId)
+    {
+        try
+        {
+            await data.SetShopUserActiveAsync(userId, false);
+            return NoContent();
+        }
+        catch (UnauthorizedAccessException) { return ShopAdminRequired(); }
+        catch (InvalidOperationException ex) { return BadRequest(new { error = ex.Message }); }
+    }
+
+    [HttpDelete("{userId:guid}")]
+    public async Task<ActionResult> Delete(Guid userId)
+    {
+        try
+        {
+            await data.DeleteShopUserAsync(userId);
+            return NoContent();
+        }
+        catch (UnauthorizedAccessException) { return ShopAdminRequired(); }
+        catch (InvalidOperationException ex) { return BadRequest(new { error = ex.Message }); }
+    }
+}
+
+[ApiController]
 [Route("api/[controller]")]
 [Authorize]
 public class DashboardController(DataService data) : ControllerBase
@@ -342,6 +475,10 @@ public class VehiclesController(DataService data) : ControllerBase
         {
             return Conflict(ex.Conflict);
         }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { error = ex.Message });
+        }
         catch (Microsoft.Data.SqlClient.SqlException ex) when (ex.Number is 2601 or 2627)
         {
             return Conflict(new { error = "Bu plaka zaten kayıtlı." });
@@ -384,6 +521,50 @@ public class ServiceCatalogController(DataService data) : ControllerBase
     [HttpGet]
     public async Task<ActionResult> List()
         => Ok(await data.GetServiceCatalogAsync());
+
+    [HttpGet("categories")]
+    public async Task<ActionResult> ListCategories()
+        => Ok(await data.GetServiceCategoriesAsync());
+
+    [HttpPost("categories")]
+    public async Task<ActionResult<ServiceCategoryDto>> CreateCategory([FromBody] CreateServiceCategoryRequest req)
+    {
+        try
+        {
+            var created = await data.CreateServiceCategoryAsync(req);
+            return created is null ? BadRequest() : Ok(created);
+        }
+        catch (ServiceCategoryConflictException ex) { return Conflict(new { error = ex.Message }); }
+    }
+
+    [HttpPost]
+    public async Task<ActionResult<ServiceCatalogDto>> Create([FromBody] CreateServiceCatalogRequest req)
+    {
+        try
+        {
+            var created = await data.CreateServiceCatalogAsync(req);
+            return created is null ? BadRequest() : Ok(created);
+        }
+        catch (ServiceCatalogNameConflictException ex) { return Conflict(new { error = ex.Message }); }
+    }
+
+    [HttpPut("{id:guid}")]
+    public async Task<ActionResult<ServiceCatalogDto>> Update(Guid id, [FromBody] UpdateServiceCatalogRequest req)
+    {
+        try
+        {
+            var updated = await data.UpdateServiceCatalogAsync(id, req);
+            return updated is null ? NotFound() : Ok(updated);
+        }
+        catch (ServiceCatalogNameConflictException ex) { return Conflict(new { error = ex.Message }); }
+    }
+
+    [HttpDelete("{id:guid}")]
+    public async Task<ActionResult> Delete(Guid id)
+    {
+        var result = await data.DeleteServiceCatalogAsync(id);
+        return result is null ? NotFound() : NoContent();
+    }
 }
 
 [ApiController]

@@ -1,3 +1,5 @@
+import { statusLabel, t } from '@/i18n'
+
 export type JobStatus =
   | 'bekliyor'
   | 'islemde'
@@ -74,6 +76,8 @@ export interface ServiceItem {
   id: string
   title: string
   price: number
+  /** Katalogdan seçildiyse — geçmiş iş emri satırı snapshot (title/price) kalır. */
+  catalogId?: string
 }
 
 export interface ProductItem {
@@ -127,16 +131,23 @@ export interface StockProduct {
   purchasePrice?: number
 }
 
-export const STOCK_CATEGORY_LABELS: Record<StockCategory, string> = {
-  yag: 'Yağ',
-  filtre: 'Filtre',
-  fren: 'Fren',
-  lastik: 'Lastik',
-  elektrik: 'Elektrik',
-  motor: 'Motor',
-  mekanik: 'Mekanik',
-  diger: 'Diğer',
-}
+/** Locale’e göre stok kategori etiketi (tr/de). */
+export const STOCK_CATEGORY_LABELS: Record<StockCategory, string> = new Proxy(
+  {} as Record<StockCategory, string>,
+  {
+    get(_target, prop: string | symbol) {
+      if (typeof prop !== 'string') return undefined
+      return t(`stockCat.${prop}`)
+    },
+    ownKeys() {
+      return ['yag', 'filtre', 'fren', 'lastik', 'elektrik', 'motor', 'mekanik', 'diger']
+    },
+    getOwnPropertyDescriptor(_t, prop) {
+      if (typeof prop !== 'string') return undefined
+      return { enumerable: true, configurable: true, value: t(`stockCat.${prop}`) }
+    },
+  },
+)
 
 export interface Vehicle {
   id: string
@@ -170,10 +181,13 @@ export interface Vehicle {
   products: ProductItem[]
 }
 
-export const STATUS_LABELS: Record<JobStatus, string> = {
-  bekliyor: 'Bekliyor',
-  islemde: 'İşlemde',
-  tamamlandi: 'Servis Tamamlandı',
-  odeme_tamamlandi: 'Ödeme Tamamlandı',
-  teslim_edildi: 'Teslim Edildi',
-}
+/** Locale’e göre durum etiketi (tr/de). */
+export const STATUS_LABELS: Record<JobStatus, string> = new Proxy(
+  {} as Record<JobStatus, string>,
+  {
+    get(_target, prop: string | symbol) {
+      if (typeof prop !== 'string') return undefined
+      return statusLabel(prop)
+    },
+  },
+)

@@ -15,6 +15,7 @@ import { cn } from '@/lib/utils'
 import { colors } from '@/lib/theme'
 import { cardShadow } from '@/components/vehicle-card'
 import { useKeyboardHeight } from '@/lib/keyboard'
+import { t } from '@/i18n'
 
 type IconType = typeof FileText
 
@@ -190,7 +191,13 @@ export function SheetActionList({
   )
 }
 
-export function SheetCancelButton({ onPress, label = 'Vazgeç' }: { onPress: () => void; label?: string }) {
+export function SheetCancelButton({
+  onPress,
+  label = t('common.cancel'),
+}: {
+  onPress: () => void
+  label?: string
+}) {
   return (
     <Pressable
       onPress={onPress}

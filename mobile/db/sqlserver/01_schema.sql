@@ -361,8 +361,8 @@ BEGIN
         CONSTRAINT FK_svccat_category FOREIGN KEY (category) REFERENCES dbo.ref_service_categories(code),
         CONSTRAINT CK_svccat_price CHECK (default_price >= 0)
     );
-    CREATE UNIQUE INDEX UX_svccat_name ON dbo.service_catalog(shop_id, name);
-    CREATE UNIQUE INDEX UX_svccat_code ON dbo.service_catalog(shop_id, code) WHERE code IS NOT NULL;
+    CREATE UNIQUE INDEX UX_svccat_name ON dbo.service_catalog(shop_id, name) WHERE is_active = 1;
+    CREATE UNIQUE INDEX UX_svccat_code ON dbo.service_catalog(shop_id, code) WHERE code IS NOT NULL AND is_active = 1;
     CREATE INDEX IX_svccat_shop ON dbo.service_catalog(shop_id);
 END
 GO

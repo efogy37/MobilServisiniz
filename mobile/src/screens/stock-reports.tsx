@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { ActivityIndicator, Alert, Platform, Pressable, ScrollView, Text, View } from 'react-native'
+import { ActivityIndicator, Alert, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native'
 import DateTimePicker from '@react-native-community/datetimepicker'
 import * as Print from 'expo-print'
 import * as Sharing from 'expo-sharing'
@@ -14,12 +14,13 @@ import {
   FileText,
   LineChart,
   Package,
+  Search,
   ShoppingCart,
   Truck,
   Wallet,
 } from 'lucide-react-native'
 import { cn } from '@/lib/utils'
-import { colors } from '@/lib/theme'
+import { colors, withAlpha } from '@/lib/theme'
 import { cardShadow } from '@/components/vehicle-card'
 import { AppSheet, SheetCancelButton } from '@/components/app-modal'
 import { formatCurrency, formatDate, toTurkeyDateKey } from '@/lib/format'
@@ -47,6 +48,7 @@ import {
   SupplierTxDetailSheet,
   SupplierTxGroupedList,
 } from '@/components/supplier-tx-detail'
+import { htmlLang, numberLocale, payMethodLabel, t } from '@/i18n'
 
 type ReportKey = 'usage' | 'purchaseSale' | 'ledger' | 'sales'
 type Period = 'daily' | 'weekly' | 'monthly' | 'custom'
@@ -64,7 +66,7 @@ function parseIso(iso: string) {
 }
 
 function formatTr(iso: string) {
-  return parseIso(iso).toLocaleDateString('tr-TR')
+  return parseIso(iso).toLocaleDateString(numberLocale)
 }
 
 function startOfWeek(d: Date) {
@@ -137,10 +139,10 @@ function PeriodBar(props: ReturnType<typeof usePeriodRange>) {
       <View className="flex-row gap-1 rounded-2xl bg-secondary p-1">
         {(
           [
-            { key: 'daily' as const, label: 'Bugün' },
-            { key: 'weekly' as const, label: 'Bu Hafta' },
-            { key: 'monthly' as const, label: 'Bu Ay' },
-            { key: 'custom' as const, label: 'Aralık' },
+            { key: 'daily' as const, label: t('reports.today') },
+            { key: 'weekly' as const, label: t('reports.thisWeek') },
+            { key: 'monthly' as const, label: t('reports.thisMonth') },
+            { key: 'custom' as const, label: t('reports.range') },
           ] as const
         ).map((opt) => {
           const active = period === opt.key
@@ -162,13 +164,13 @@ function PeriodBar(props: ReturnType<typeof usePeriodRange>) {
       {period === 'custom' ? (
         <View className="mt-3 flex-row gap-2">
           <DateField
-            label="Başlangıç"
+            label={t('reports.dateFrom')}
             value={fromIso}
             onPress={() => setPicker('from')}
             onChangeIso={setFromIso}
           />
           <DateField
-            label="Bitiş"
+            label={t('reports.dateTo')}
             value={toIsoDate}
             onPress={() => setPicker('to')}
             onChangeIso={setToIsoDate}
@@ -269,14 +271,49 @@ function ReportHeader({ title, subtitle, onBack }: { title: string; subtitle?: s
   )
 }
 
-function EmptyState({ label }: { label: string }) {
+function EmptyState({ label, title = t('reports.emptyPeriod') }: { label: string; title?: string }) {
   return (
     <View className="mt-10 items-center">
       <View className="h-16 w-16 items-center justify-center rounded-2xl bg-secondary">
         <BarChart3 size={32} color={colors.mutedForeground} />
       </View>
-      <Text className="mt-4 text-base font-bold text-foreground">Bu dönemde veri yok</Text>
+      <Text className="mt-4 text-base font-bold text-foreground">{title}</Text>
       <Text className="mt-1 text-sm text-muted-foreground">{label}</Text>
+    </View>
+  )
+}
+
+function reportQueryMatch(query: string, ...parts: Array<string | null | undefined>) {
+  const q = query.trim().toLocaleLowerCase('tr')
+  if (!q) return true
+  const compact = q.replace(/[\s.\-/]/g, '')
+  return parts.some((p) => {
+    const s = (p ?? '').toLocaleLowerCase('tr')
+    if (!s) return false
+    return s.includes(q) || s.replace(/[\s.\-/]/g, '').includes(compact)
+  })
+}
+
+function ReportSearchBar({
+  value,
+  onChange,
+  placeholder,
+}: {
+  value: string
+  onChange: (v: string) => void
+  placeholder: string
+}) {
+  return (
+    <View className="flex-row items-center gap-2 rounded-2xl border border-border bg-card px-4">
+      <Search size={18} color={colors.mutedForeground} />
+      <TextInput
+        value={value}
+        onChangeText={onChange}
+        placeholder={placeholder}
+        placeholderTextColor={withAlpha(colors.mutedForeground, 0.6)}
+        className="h-12 flex-1 text-sm font-medium text-foreground"
+        autoCorrect={false}
+      />
     </View>
   )
 }
@@ -296,29 +333,29 @@ export function StockReports({ onBack }: { onBack: () => void }) {
   const cards: { key: ReportKey; title: string; subtitle: string; icon: typeof Package; color: string }[] = [
     {
       key: 'usage',
-      title: 'Stok Kullanım Raporu',
-      subtitle: 'Dönemde iş emrine eklenen parça miktarı ve satış tutarı',
+      title: t('reports.usageTitle'),
+      subtitle: t('reports.usageSub'),
       icon: Package,
       color: '#2f4a86',
     },
     {
       key: 'purchaseSale',
-      title: 'Parça Kâr Raporu',
-      subtitle: 'Ürün, araç veya tedarikçi bazlı alış–satış ve kâr',
+      title: t('reports.profitTitle'),
+      subtitle: t('reports.profitSub'),
       icon: ShoppingCart,
       color: '#e07d33',
     },
     {
       key: 'ledger',
-      title: 'Cari Hareket Raporu',
-      subtitle: 'Müşteri iş emri/tahsilat ve tedarikçi alış/ödeme',
+      title: t('reports.ledgerTitle'),
+      subtitle: t('reports.ledgerSub'),
       icon: Wallet,
       color: '#0f766e',
     },
     {
       key: 'sales',
-      title: 'Satış Raporu',
-      subtitle: 'İş emri cirosu, dönem tahsilatı ve ödeme yöntemleri',
+      title: t('reports.salesTitle'),
+      subtitle: t('reports.salesSub'),
       icon: LineChart,
       color: '#7c3aed',
     },
@@ -326,7 +363,7 @@ export function StockReports({ onBack }: { onBack: () => void }) {
 
   return (
     <ScrollView className="flex-1" contentContainerClassName="px-5 pb-10 pt-4">
-      <Text className="mb-3 text-sm font-bold text-muted-foreground">Raporlar</Text>
+      <Text className="mb-3 text-sm font-bold text-muted-foreground">{t('reports.section')}</Text>
       <View className="flex flex-col gap-3">
         {cards.map((c) => (
           <Pressable
@@ -359,13 +396,101 @@ export function StockReports({ onBack }: { onBack: () => void }) {
    1) Stok Kullanım Raporu
    ------------------------------------------------------------------- */
 
+function filterUsageDetails(details: StockMovementDetail[], productRows: StockUsageRow[]) {
+  const ids = new Set(productRows.map((r) => r.stockProductId).filter(Boolean) as string[])
+  const names = new Set(productRows.map((r) => r.name.trim().toLocaleLowerCase('tr')))
+  return details.filter((d) => {
+    if (d.stockProductId && ids.has(d.stockProductId)) return true
+    const name = (d.partName ?? '').trim().toLocaleLowerCase('tr')
+    return name.length > 0 && names.has(name)
+  })
+}
+
+function buildUsageCsv(
+  rangeLabel: string,
+  shopName: string | null | undefined,
+  rows: StockUsageRow[],
+  details: StockMovementDetail[] = [],
+) {
+  const lines = [
+    csvCell(t('reports.usageTitle')),
+    csvCell(shopName?.trim() || ''),
+    csvCell(t('exportDoc.period', { label: rangeLabel })),
+    '',
+    csvCell(t('exportDoc.summary')),
+    [
+      t('exportDoc.product'),
+      t('exportDoc.category'),
+      t('exportDoc.qty'),
+      t('exportDoc.workOrder'),
+      t('exportDoc.sale'),
+    ].map(csvCell).join(';'),
+    ...rows.map((r) =>
+      [r.name, r.category?.trim() || '—', r.totalQuantity, r.workOrderCount, numTr(r.totalRevenue)]
+        .map(csvCell)
+        .join(';'),
+    ),
+    [
+      t('exportDoc.totalUpper'),
+      '',
+      rows.reduce((s, r) => s + r.totalQuantity, 0),
+      '',
+      numTr(rows.reduce((s, r) => s + r.totalRevenue, 0)),
+    ]
+      .map(csvCell)
+      .join(';'),
+  ]
+  if (details.length > 0) {
+    const totals = details.reduce(
+      (acc, d) => {
+        acc.qty += d.quantity
+        acc.sale += d.unitPrice * d.quantity
+        return acc
+      },
+      { qty: 0, sale: 0 },
+    )
+    lines.push(
+      '',
+      csvCell(t('exportDoc.detail')),
+      [
+        t('exportDoc.date'),
+        t('exportDoc.product'),
+        t('exportDoc.plate'),
+        t('exportDoc.customer'),
+        t('exportDoc.qty'),
+        t('exportDoc.unitPrice'),
+        t('exportDoc.amount'),
+      ]
+        .map(csvCell)
+        .join(';'),
+      ...details.map((d) =>
+        [
+          formatDate(d.date),
+          d.partName?.trim() || t('exportDoc.partFallback'),
+          d.plate,
+          d.customerName,
+          d.quantity,
+          numTr(d.unitPrice),
+          numTr(d.quantity * d.unitPrice),
+        ]
+          .map(csvCell)
+          .join(';'),
+      ),
+      [t('exportDoc.totalUpper'), '', '', '', totals.qty, '', numTr(totals.sale)].map(csvCell).join(';'),
+    )
+  }
+  return `\uFEFF${lines.join('\r\n')}`
+}
+
 function StockUsageScreen({ onBack }: { onBack: () => void }) {
   const range = usePeriodRange()
   const [rows, setRows] = useState<StockUsageRow[]>([])
+  const [query, setQuery] = useState('')
   const [loading, setLoading] = useState(true)
   const [detailRow, setDetailRow] = useState<StockUsageRow | null>(null)
   const [detail, setDetail] = useState<StockMovementDetail[]>([])
   const [detailLoading, setDetailLoading] = useState(false)
+  const [exporting, setExporting] = useState(false)
 
   useEffect(() => {
     let active = true
@@ -382,6 +507,11 @@ function StockUsageScreen({ onBack }: { onBack: () => void }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [range.from, range.to])
 
+  const filteredRows = useMemo(
+    () => rows.filter((r) => reportQueryMatch(query, r.name, r.category)),
+    [rows, query],
+  )
+
   async function openDetail(row: StockUsageRow) {
     setDetailRow(row)
     setDetail([])
@@ -396,13 +526,54 @@ function StockUsageScreen({ onBack }: { onBack: () => void }) {
     }
   }
 
-  const totalQty = rows.reduce((s, r) => s + r.totalQuantity, 0)
-  const totalRevenue = rows.reduce((s, r) => s + r.totalRevenue, 0)
+  async function exportExcel() {
+    if (filteredRows.length === 0 || exporting) return
+    setExporting(true)
+    try {
+      const shopName = await getStoredShopName()
+      let details: StockMovementDetail[] = []
+      try {
+        details = await getStockMovementDetail(null, null, range.from, range.to)
+      } catch {
+        details = []
+      }
+      if (details.length === 0) {
+        const chunks = await Promise.all(
+          filteredRows
+            .slice(0, 120)
+            .map((r) => getStockMovementDetail(r.stockProductId, r.name, range.from, range.to)),
+        )
+        details = chunks.flat()
+      } else {
+        details = filterUsageDetails(details, filteredRows)
+      }
+      const csv = buildUsageCsv(range.rangeLabel, shopName, filteredRows, details)
+      const filename = `stok-kullanim-raporu_${range.from}_${range.to}.csv`
+      if (Platform.OS === 'web') {
+        downloadWebFile(filename, csv, 'text/csv;charset=utf-8;')
+        return
+      }
+      if (!cacheDirectory) throw new Error(t('reports.fileCacheMissing'))
+      const uri = `${cacheDirectory}${filename}`
+      await writeAsStringAsync(uri, csv, { encoding: EncodingType.UTF8 })
+      await shareNativeFile(uri, 'text/csv', 'public.comma-separated-values-text')
+    } catch (e) {
+      Alert.alert(t('reports.excelTitle'), e instanceof Error ? e.message : t('reports.excelCreateFailed'))
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  const totalQty = filteredRows.reduce((s, r) => s + r.totalQuantity, 0)
+  const totalRevenue = filteredRows.reduce((s, r) => s + r.totalRevenue, 0)
 
   return (
     <View className="flex-1">
-      <ReportHeader title="Stok Kullanım Raporu" subtitle={range.rangeLabel} onBack={onBack} />
+      <ReportHeader title={t('reports.usageTitle')} subtitle={range.rangeLabel} onBack={onBack} />
       <PeriodBar {...range} />
+      <View className="px-5 pb-2">
+        <ReportSearchBar value={query} onChange={setQuery} placeholder={t('reports.searchProductCategory')} />
+      </View>
 
       {loading ? (
         <View className="flex-1 items-center justify-center">
@@ -412,25 +583,48 @@ function StockUsageScreen({ onBack }: { onBack: () => void }) {
         <ScrollView className="flex-1" contentContainerClassName="px-5 pb-10">
           <View className="flex-row gap-3">
             <View className="flex-1 rounded-2xl border border-border bg-card p-4" style={cardShadow}>
-              <Text className="text-xs font-semibold text-muted-foreground">Toplam Kullanılan</Text>
-              <Text className="mt-1 text-lg font-extrabold text-foreground">{totalQty} adet</Text>
+              <Text className="text-xs font-semibold text-muted-foreground">{t('reports.totalUsed')}</Text>
+              <Text className="mt-1 text-lg font-extrabold text-foreground">
+                {totalQty} {t('common.pieces')}
+              </Text>
             </View>
             <View className="flex-1 rounded-2xl border border-border bg-card p-4" style={cardShadow}>
-              <Text className="text-xs font-semibold text-muted-foreground">Parça Satışı</Text>
+              <Text className="text-xs font-semibold text-muted-foreground">{t('reports.partsSales')}</Text>
               <Text className="mt-1 text-lg font-extrabold text-foreground">{formatCurrency(totalRevenue)}</Text>
-              <Text className="mt-0.5 text-[10px] text-muted-foreground">İşçilik hariç</Text>
+              <Text className="mt-0.5 text-[10px] text-muted-foreground">{t('reports.exclLabor')}</Text>
             </View>
           </View>
 
+          {filteredRows.length > 0 ? (
+            <View className="mt-3 flex-row gap-2">
+              <Pressable
+                onPress={() => void exportExcel()}
+                disabled={exporting}
+                className="h-11 flex-1 flex-row items-center justify-center gap-2 rounded-xl border border-border bg-card active:opacity-90"
+                style={cardShadow}
+              >
+                {exporting ? (
+                  <ActivityIndicator color={colors.primary} size="small" />
+                ) : (
+                  <FileSpreadsheet size={18} color={colors.primary} />
+                )}
+                <Text className="text-sm font-bold text-foreground">{t('reports.excel')}</Text>
+              </Pressable>
+            </View>
+          ) : null}
+
           <Text className="mb-2 mt-5 text-sm font-bold text-muted-foreground">
-            En çok kullanılan · detay için dokun
+            {t('reports.mostUsedHint')}
           </Text>
 
-          {rows.length === 0 ? (
-            <EmptyState label="Seçilen tarih aralığında ürün kullanımı bulunamadı." />
+          {filteredRows.length === 0 ? (
+            <EmptyState
+              title={query.trim() ? t('reports.notFound') : t('reports.emptyPeriod')}
+              label={query.trim() ? t('reports.emptyUsageSearch') : t('reports.emptyUsagePeriod')}
+            />
           ) : (
             <View className="flex flex-col gap-3">
-              {rows.map((r, i) => (
+              {filteredRows.map((r, i) => (
                 <Pressable
                   key={`${r.stockProductId ?? 'x'}-${r.name}-${i}`}
                   onPress={() => void openDetail(r)}
@@ -445,7 +639,7 @@ function StockUsageScreen({ onBack }: { onBack: () => void }) {
                       {r.name}
                     </Text>
                     <Text className="mt-0.5 text-xs text-muted-foreground">
-                      {r.workOrderCount} iş emri · {r.totalQuantity} adet
+                      {t('reports.workOrdersQty', { orders: r.workOrderCount, qty: r.totalQuantity })}
                     </Text>
                   </View>
                   <Text className="text-sm font-extrabold text-foreground">{formatCurrency(r.totalRevenue)}</Text>
@@ -463,15 +657,15 @@ function StockUsageScreen({ onBack }: { onBack: () => void }) {
           setDetailRow(null)
           setDetail([])
         }}
-        title={detailRow?.name ?? 'Hareketler'}
-        subtitle={`${range.rangeLabel} · ${detail.length} hareket`}
+        title={detailRow?.name ?? t('reports.movementsTitle')}
+        subtitle={t('reports.movementsSubCount', { range: range.rangeLabel, n: detail.length })}
       >
         {detailLoading ? (
           <View className="items-center py-8">
             <ActivityIndicator color={colors.primary} />
           </View>
         ) : detail.length === 0 ? (
-          <Text className="py-6 text-center text-sm text-muted-foreground">Bu aralıkta hareket bulunamadı.</Text>
+          <Text className="py-6 text-center text-sm text-muted-foreground">{t('reports.noMovementsInRange')}</Text>
         ) : (
           <View className="flex flex-col gap-2">
             {detail.map((d, i) => (
@@ -483,7 +677,11 @@ function StockUsageScreen({ onBack }: { onBack: () => void }) {
                   </Text>
                 </View>
                 <Text className="mt-0.5 text-xs text-muted-foreground">
-                  {d.customerName} · {d.quantity} adet × {formatCurrency(d.unitPrice)}
+                  {t('reports.qtyTimesPrice', {
+                    customer: d.customerName,
+                    n: d.quantity,
+                    price: formatCurrency(d.unitPrice),
+                  })}
                 </Text>
                 <Text className="mt-0.5 text-[11px] text-muted-foreground">{formatDate(d.date)}</Text>
               </View>
@@ -495,7 +693,7 @@ function StockUsageScreen({ onBack }: { onBack: () => void }) {
             setDetailRow(null)
             setDetail([])
           }}
-          label="Kapat"
+          label={t('common.close')}
         />
       </AppSheet>
     </View>
@@ -518,13 +716,13 @@ function ProfitAmounts({
   return (
     <View className="mt-2 flex-row flex-wrap items-center gap-x-4 gap-y-1">
       <Text className="text-xs font-semibold text-muted-foreground">
-        Alış: <Text className="text-foreground">{formatCurrency(purchase)}</Text>
+        {t('reports.purchase')}: <Text className="text-foreground">{formatCurrency(purchase)}</Text>
       </Text>
       <Text className="text-xs font-semibold text-muted-foreground">
-        Satış: <Text className="text-foreground">{formatCurrency(sale)}</Text>
+        {t('reports.saleShort')}: <Text className="text-foreground">{formatCurrency(sale)}</Text>
       </Text>
       <Text className={cn('text-xs font-bold', profit >= 0 ? 'text-chart-2' : 'text-destructive')}>
-        Kâr: {formatCurrency(profit)}
+        {t('reports.profitLabel')}: {formatCurrency(profit)}
       </Text>
     </View>
   )
@@ -540,9 +738,9 @@ type ProfitExportRow = {
 }
 
 function groupByLabel(groupBy: StockPurchaseSaleGroupBy) {
-  if (groupBy === 'vehicle') return 'Araç'
-  if (groupBy === 'supplier') return 'Tedarikçi'
-  return 'Ürün'
+  if (groupBy === 'vehicle') return t('exportDoc.groupByVehicle')
+  if (groupBy === 'supplier') return t('exportDoc.groupBySupplier')
+  return t('exportDoc.groupByProduct')
 }
 
 function escapeHtml(value: string) {
@@ -582,7 +780,7 @@ function buildProfitExportRows(
   if (groupBy === 'supplier') {
     return supplierRows.map((r) => ({
       col1: r.supplierName,
-      col2: r.source === 'disaridan' ? 'Dışarıdan' : 'Stok',
+      col2: r.source === 'disaridan' ? t('reports.sourceExternal') : t('reports.sourceStock'),
       quantity: r.totalQuantity,
       purchase: r.totalPurchaseAmount,
       sale: r.totalSaleAmount,
@@ -599,31 +797,80 @@ function buildProfitExportRows(
   }))
 }
 
+function filterProfitDetails(
+  groupBy: StockPurchaseSaleGroupBy,
+  details: StockMovementDetail[],
+  productRows: StockPurchaseSaleRow[],
+  vehicleRows: StockPurchaseSaleVehicleRow[],
+  supplierRows: StockPurchaseSaleSupplierRow[],
+): StockMovementDetail[] {
+  if (groupBy === 'vehicle') {
+    const ids = new Set(vehicleRows.map((r) => r.vehicleId))
+    const plates = new Set(vehicleRows.map((r) => r.plate))
+    return details.filter((d) => (d.vehicleId && ids.has(d.vehicleId)) || plates.has(d.plate))
+  }
+  if (groupBy === 'supplier') {
+    return details.filter((d) =>
+      supplierRows.some((s) => {
+        const source = (d.source ?? (d.supplierName === 'Stok' ? 'stok' : 'disaridan')).toLowerCase()
+        if (s.source === 'stok') return source !== 'disaridan'
+        return (
+          source === 'disaridan' &&
+          ((s.supplierId && d.supplierId === s.supplierId) || s.supplierName === d.supplierName)
+        )
+      }),
+    )
+  }
+  const ids = new Set(productRows.map((r) => r.stockProductId).filter(Boolean) as string[])
+  const names = new Set(productRows.map((r) => r.name.trim().toLocaleLowerCase('tr')))
+  return details.filter((d) => {
+    if (d.stockProductId && ids.has(d.stockProductId)) return true
+    const name = (d.partName ?? '').trim().toLocaleLowerCase('tr')
+    return name.length > 0 && names.has(name)
+  })
+}
+
 function buildProfitCsv(
   groupBy: StockPurchaseSaleGroupBy,
   rangeLabel: string,
   shopName: string | null | undefined,
   rows: ProfitExportRow[],
+  details: StockMovementDetail[] = [],
 ) {
   const header1 =
-    groupBy === 'vehicle' ? 'Plaka' : groupBy === 'supplier' ? 'Tedarikçi / Kaynak' : 'Ürün'
+    groupBy === 'vehicle'
+      ? t('exportDoc.plate')
+      : groupBy === 'supplier'
+        ? t('exportDoc.supplierSource')
+        : t('exportDoc.product')
   const header2 =
-    groupBy === 'vehicle' ? 'Araç / Müşteri' : groupBy === 'supplier' ? 'Kaynak tipi' : 'Kategori'
+    groupBy === 'vehicle'
+      ? t('exportDoc.vehicleCustomer')
+      : groupBy === 'supplier'
+        ? t('exportDoc.sourceType')
+        : t('exportDoc.category')
   const lines = [
-    csvCell('Parça Kâr Raporu'),
+    csvCell(t('exportDoc.profitTitle')),
     csvCell(shopName?.trim() || ''),
-    csvCell(`Dönem: ${rangeLabel}`),
-    csvCell(`Görünüm: ${groupByLabel(groupBy)}`),
+    csvCell(t('exportDoc.period', { label: rangeLabel })),
+    csvCell(t('exportDoc.viewLine', { label: groupByLabel(groupBy) })),
     '',
-    [header1, header2, 'Adet', 'Alış', 'Satış', 'Kâr'].map(csvCell).join(';'),
+    csvCell(t('exportDoc.summary')),
+    [
+      header1,
+      header2,
+      t('exportDoc.qty'),
+      t('exportDoc.purchase'),
+      t('exportDoc.sale'),
+      t('exportDoc.profit'),
+    ].map(csvCell).join(';'),
     ...rows.map((r) =>
       [r.col1, r.col2, r.quantity, numTr(r.purchase), numTr(r.sale), numTr(r.profit)]
         .map(csvCell)
         .join(';'),
     ),
-    '',
     [
-      'TOPLAM',
+      t('exportDoc.totalUpper'),
       '',
       rows.reduce((s, r) => s + r.quantity, 0),
       numTr(rows.reduce((s, r) => s + r.purchase, 0)),
@@ -633,6 +880,67 @@ function buildProfitCsv(
       .map(csvCell)
       .join(';'),
   ]
+  if (details.length > 0) {
+    const detailTotals = details.reduce(
+      (acc, d) => {
+        const purchase = (d.purchasePrice ?? 0) * d.quantity
+        const sale = d.unitPrice * d.quantity
+        acc.qty += d.quantity
+        acc.purchase += purchase
+        acc.sale += sale
+        acc.profit += sale - purchase
+        return acc
+      },
+      { qty: 0, purchase: 0, sale: 0, profit: 0 },
+    )
+    lines.push(
+      '',
+      csvCell(t('exportDoc.detail')),
+      [
+        t('exportDoc.date'),
+        t('exportDoc.product'),
+        t('exportDoc.plate'),
+        t('exportDoc.customer'),
+        t('exportDoc.source'),
+        t('exportDoc.qty'),
+        t('exportDoc.purchase'),
+        t('exportDoc.sale'),
+        t('exportDoc.profit'),
+      ]
+        .map(csvCell)
+        .join(';'),
+      ...details.map((d) => {
+        const purchase = (d.purchasePrice ?? 0) * d.quantity
+        const sale = d.unitPrice * d.quantity
+        return [
+          formatDate(d.date),
+          d.partName?.trim() || t('exportDoc.partFallback'),
+          d.plate,
+          d.customerName,
+          d.supplierName ?? '',
+          d.quantity,
+          numTr(purchase),
+          numTr(sale),
+          numTr(sale - purchase),
+        ]
+          .map(csvCell)
+          .join(';')
+      }),
+      [
+        t('exportDoc.totalUpper'),
+        '',
+        '',
+        '',
+        '',
+        detailTotals.qty,
+        numTr(detailTotals.purchase),
+        numTr(detailTotals.sale),
+        numTr(detailTotals.profit),
+      ]
+        .map(csvCell)
+        .join(';'),
+    )
+  }
   return `\uFEFF${lines.join('\r\n')}`
 }
 
@@ -643,9 +951,18 @@ function buildProfitPdfHtml(
   rows: ProfitExportRow[],
 ) {
   const header1 =
-    groupBy === 'vehicle' ? 'Plaka' : groupBy === 'supplier' ? 'Tedarikçi' : 'Ürün'
+    groupBy === 'vehicle'
+      ? t('exportDoc.plate')
+      : groupBy === 'supplier'
+        ? t('exportDoc.supplier')
+        : t('exportDoc.product')
   const header2 =
-    groupBy === 'vehicle' ? 'Detay' : groupBy === 'supplier' ? 'Kaynak' : 'Kategori'
+    groupBy === 'vehicle'
+      ? t('exportDoc.detailCol')
+      : groupBy === 'supplier'
+        ? t('exportDoc.source')
+        : t('exportDoc.category')
+  const shopUpperLocale = numberLocale.startsWith('de') ? 'de-DE' : 'tr-TR'
   const shop = shopName?.trim()
   const totalPurchase = rows.reduce((s, r) => s + r.purchase, 0)
   const totalSale = rows.reduce((s, r) => s + r.sale, 0)
@@ -664,7 +981,7 @@ function buildProfitPdfHtml(
     .join('')
 
   return `<!DOCTYPE html>
-<html lang="tr">
+<html lang="${htmlLang}">
 <head>
 <meta charset="utf-8" />
 <style>
@@ -686,29 +1003,29 @@ function buildProfitPdfHtml(
 </style>
 </head>
 <body>
-  ${shop ? `<div class="shop">${escapeHtml(shop.toLocaleUpperCase('tr-TR'))}</div>` : ''}
-  <h1>Parça Kâr Raporu</h1>
-  <div class="meta">${escapeHtml(rangeLabel)} · ${escapeHtml(groupByLabel(groupBy))} görünümü · işçilik hariç</div>
+  ${shop ? `<div class="shop">${escapeHtml(shop.toLocaleUpperCase(shopUpperLocale))}</div>` : ''}
+  <h1>${escapeHtml(t('exportDoc.profitTitle'))}</h1>
+  <div class="meta">${escapeHtml(rangeLabel)} · ${escapeHtml(t('exportDoc.viewSuffix', { label: groupByLabel(groupBy) }))}</div>
   <div class="cards">
-    <div class="card"><div class="l">Alış</div><div class="v">${escapeHtml(formatCurrency(totalPurchase))}</div></div>
-    <div class="card"><div class="l">Parça Satışı</div><div class="v">${escapeHtml(formatCurrency(totalSale))}</div></div>
-    <div class="card"><div class="l">Kâr</div><div class="v ${totalProfit >= 0 ? 'pos' : 'neg'}">${escapeHtml(formatCurrency(totalProfit))}</div></div>
+    <div class="card"><div class="l">${escapeHtml(t('exportDoc.purchase'))}</div><div class="v">${escapeHtml(formatCurrency(totalPurchase))}</div></div>
+    <div class="card"><div class="l">${escapeHtml(t('reports.saleParts'))}</div><div class="v">${escapeHtml(formatCurrency(totalSale))}</div></div>
+    <div class="card"><div class="l">${escapeHtml(t('exportDoc.profit'))}</div><div class="v ${totalProfit >= 0 ? 'pos' : 'neg'}">${escapeHtml(formatCurrency(totalProfit))}</div></div>
   </div>
   <table>
     <thead>
       <tr>
         <th>${escapeHtml(header1)}</th>
         <th>${escapeHtml(header2)}</th>
-        <th class="num">Adet</th>
-        <th class="num">Alış</th>
-        <th class="num">Satış</th>
-        <th class="num">Kâr</th>
+        <th class="num">${escapeHtml(t('exportDoc.qty'))}</th>
+        <th class="num">${escapeHtml(t('exportDoc.purchase'))}</th>
+        <th class="num">${escapeHtml(t('exportDoc.sale'))}</th>
+        <th class="num">${escapeHtml(t('exportDoc.profit'))}</th>
       </tr>
     </thead>
     <tbody>${body}</tbody>
     <tfoot>
       <tr>
-        <td>Toplam</td>
+        <td>${escapeHtml(t('common.total'))}</td>
         <td></td>
         <td class="num">${rows.reduce((s, r) => s + r.quantity, 0)}</td>
         <td class="num">${escapeHtml(formatCurrency(totalPurchase))}</td>
@@ -723,7 +1040,7 @@ function buildProfitPdfHtml(
 
 function openHtmlPrintPreview(html: string) {
   openWebPrintPreview(html, {
-    title: 'Parça kâr raporu',
+    title: t('exportDoc.profitPdfTitle'),
     filename: 'parca-kar-raporu.html',
   })
 }
@@ -741,10 +1058,10 @@ function downloadWebFile(filename: string, content: string, mime: string) {
 async function shareNativeFile(uri: string, mimeType: string, uti?: string) {
   const canShare = await Sharing.isAvailableAsync()
   if (!canShare) {
-    Alert.alert('Paylaşım', 'Bu cihazda paylaşım kullanılamıyor.')
+    Alert.alert(t('reports.shareTitle'), t('reports.shareUnavailable'))
     return
   }
-  await Sharing.shareAsync(uri, { mimeType, UTI: uti, dialogTitle: 'Raporu paylaş' })
+  await Sharing.shareAsync(uri, { mimeType, UTI: uti, dialogTitle: t('reports.shareReport') })
 }
 
 function StockPurchaseSaleScreen({ onBack }: { onBack: () => void }) {
@@ -758,6 +1075,7 @@ function StockPurchaseSaleScreen({ onBack }: { onBack: () => void }) {
   const [detail, setDetail] = useState<StockMovementDetail[]>([])
   const [detailLoading, setDetailLoading] = useState(false)
   const [exporting, setExporting] = useState<'pdf' | 'excel' | null>(null)
+  const [query, setQuery] = useState('')
 
   useEffect(() => {
     let active = true
@@ -792,10 +1110,42 @@ function StockPurchaseSaleScreen({ onBack }: { onBack: () => void }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [range.from, range.to, groupBy])
 
-  const activeRows =
-    groupBy === 'vehicle' ? vehicleRows : groupBy === 'supplier' ? supplierRows : productRows
-  const totalPurchase = activeRows.reduce((s, r) => s + r.totalPurchaseAmount, 0)
-  const totalSale = activeRows.reduce((s, r) => s + r.totalSaleAmount, 0)
+  useEffect(() => {
+    setQuery('')
+  }, [groupBy])
+
+  const filteredProductRows = useMemo(
+    () => productRows.filter((r) => reportQueryMatch(query, r.name, r.category)),
+    [productRows, query],
+  )
+  const filteredVehicleRows = useMemo(
+    () =>
+      vehicleRows.filter((r) =>
+        reportQueryMatch(query, r.plate, r.customerName, r.brand, r.model),
+      ),
+    [vehicleRows, query],
+  )
+  const filteredSupplierRows = useMemo(
+    () =>
+      supplierRows.filter((r) =>
+        reportQueryMatch(
+          query,
+          r.supplierName,
+          r.source === 'disaridan'
+            ? `${t('reports.sourceExternal')} dışarıdan tedarikçi extern lieferant`
+            : `${t('reports.sourceStock')} stok lager`,
+        ),
+      ),
+    [supplierRows, query],
+  )
+  const filteredRows =
+    groupBy === 'vehicle'
+      ? filteredVehicleRows
+      : groupBy === 'supplier'
+        ? filteredSupplierRows
+        : filteredProductRows
+  const totalPurchase = filteredRows.reduce((s, r) => s + r.totalPurchaseAmount, 0)
+  const totalSale = filteredRows.reduce((s, r) => s + r.totalSaleAmount, 0)
   const totalProfit = totalSale - totalPurchase
 
   async function openProductDetail(row: StockPurchaseSaleRow) {
@@ -848,19 +1198,30 @@ function StockPurchaseSaleScreen({ onBack }: { onBack: () => void }) {
   }
 
   const groupTabs: { key: StockPurchaseSaleGroupBy; label: string }[] = [
-    { key: 'product', label: 'Ürün' },
-    { key: 'vehicle', label: 'Araç' },
-    { key: 'supplier', label: 'Tedarikçi' },
+    { key: 'product', label: t('reports.groupProduct') },
+    { key: 'vehicle', label: t('reports.groupVehicle') },
+    { key: 'supplier', label: t('reports.groupSupplier') },
   ]
 
   const listHint =
     groupBy === 'vehicle'
-      ? 'Araç bazlı özet · detay için dokun'
+      ? t('reports.vehicleSummaryHint')
       : groupBy === 'supplier'
-        ? 'Tedarikçi / stok özeti · Samet Oto gibi dışarıdan temin dahil'
-        : 'Ürün bazlı özet · detay için dokun'
+        ? t('reports.supplierSummaryHint')
+        : t('reports.productSummaryHint')
 
-  const exportRows = buildProfitExportRows(groupBy, productRows, vehicleRows, supplierRows)
+  const exportRows = buildProfitExportRows(
+    groupBy,
+    filteredProductRows,
+    filteredVehicleRows,
+    filteredSupplierRows,
+  )
+  const searchPlaceholder =
+    groupBy === 'vehicle'
+      ? t('reports.searchPersonVehicle')
+      : groupBy === 'supplier'
+        ? t('reports.searchSupplier')
+        : t('reports.searchProductName')
   const fileStamp = `${range.from}_${range.to}_${groupBy}`
 
   async function exportPdf() {
@@ -876,7 +1237,7 @@ function StockPurchaseSaleScreen({ onBack }: { onBack: () => void }) {
       const { uri } = await Print.printToFileAsync({ html })
       await shareNativeFile(uri, 'application/pdf', 'com.adobe.pdf')
     } catch (e) {
-      Alert.alert('PDF', e instanceof Error ? e.message : 'PDF oluşturulamadı.')
+      Alert.alert(t('reports.pdfTitle'), e instanceof Error ? e.message : t('reports.pdfCreateFailed'))
     } finally {
       setExporting(null)
     }
@@ -887,18 +1248,52 @@ function StockPurchaseSaleScreen({ onBack }: { onBack: () => void }) {
     setExporting('excel')
     try {
       const shopName = await getStoredShopName()
-      const csv = buildProfitCsv(groupBy, range.rangeLabel, shopName, exportRows)
+      let details: StockMovementDetail[] = []
+      try {
+        details = await getStockMovementDetail(null, null, range.from, range.to)
+      } catch {
+        details = []
+      }
+      if (details.length === 0) {
+        const chunks = await Promise.all(
+          (groupBy === 'vehicle'
+            ? filteredVehicleRows.map((r) =>
+                getStockMovementDetail(null, null, range.from, range.to, { vehicleId: r.vehicleId }),
+              )
+            : groupBy === 'supplier'
+              ? filteredSupplierRows.map((r) =>
+                  getStockMovementDetail(null, null, range.from, range.to, {
+                    supplierId: r.supplierId,
+                    source: r.source,
+                  }),
+                )
+              : filteredProductRows.map((r) =>
+                  getStockMovementDetail(r.stockProductId, r.name, range.from, range.to),
+                )
+          ).slice(0, 120),
+        )
+        details = chunks.flat()
+      } else {
+        details = filterProfitDetails(
+          groupBy,
+          details,
+          filteredProductRows,
+          filteredVehicleRows,
+          filteredSupplierRows,
+        )
+      }
+      const csv = buildProfitCsv(groupBy, range.rangeLabel, shopName, exportRows, details)
       const filename = `parca-kar-raporu_${fileStamp}.csv`
       if (Platform.OS === 'web') {
         downloadWebFile(filename, csv, 'text/csv;charset=utf-8;')
         return
       }
-      if (!cacheDirectory) throw new Error('Dosya klasörü bulunamadı.')
+      if (!cacheDirectory) throw new Error(t('reports.fileCacheMissing'))
       const uri = `${cacheDirectory}${filename}`
       await writeAsStringAsync(uri, csv, { encoding: EncodingType.UTF8 })
       await shareNativeFile(uri, 'text/csv', 'public.comma-separated-values-text')
     } catch (e) {
-      Alert.alert('Excel', e instanceof Error ? e.message : 'Excel dosyası oluşturulamadı.')
+      Alert.alert(t('reports.excelTitle'), e instanceof Error ? e.message : t('reports.excelCreateFailed'))
     } finally {
       setExporting(null)
     }
@@ -906,7 +1301,7 @@ function StockPurchaseSaleScreen({ onBack }: { onBack: () => void }) {
 
   return (
     <View className="flex-1">
-      <ReportHeader title="Parça Kâr Raporu" subtitle={range.rangeLabel} onBack={onBack} />
+      <ReportHeader title={t('reports.profitReportTitle')} subtitle={range.rangeLabel} onBack={onBack} />
       <PeriodBar {...range} />
 
       <View className="px-5 pb-2">
@@ -927,6 +1322,9 @@ function StockPurchaseSaleScreen({ onBack }: { onBack: () => void }) {
             )
           })}
         </View>
+        <View className="mt-2">
+          <ReportSearchBar value={query} onChange={setQuery} placeholder={searchPlaceholder} />
+        </View>
       </View>
 
       {loading ? (
@@ -937,19 +1335,19 @@ function StockPurchaseSaleScreen({ onBack }: { onBack: () => void }) {
         <ScrollView className="flex-1" contentContainerClassName="px-5 pb-10">
           <View className="flex-row gap-2">
             <View className="flex-1 rounded-2xl border border-border bg-card p-3.5" style={cardShadow}>
-              <Text className="text-[11px] font-semibold text-muted-foreground">Alış</Text>
+              <Text className="text-[11px] font-semibold text-muted-foreground">{t('reports.purchase')}</Text>
               <Text className="mt-1 text-base font-extrabold text-foreground">
                 {formatCurrency(totalPurchase)}
               </Text>
             </View>
             <View className="flex-1 rounded-2xl border border-border bg-card p-3.5" style={cardShadow}>
-              <Text className="text-[11px] font-semibold text-muted-foreground">Parça Satışı</Text>
+              <Text className="text-[11px] font-semibold text-muted-foreground">{t('reports.saleParts')}</Text>
               <Text className="mt-1 text-base font-extrabold text-foreground">
                 {formatCurrency(totalSale)}
               </Text>
             </View>
             <View className="flex-1 rounded-2xl border border-border bg-card p-3.5" style={cardShadow}>
-              <Text className="text-[11px] font-semibold text-muted-foreground">Kâr</Text>
+              <Text className="text-[11px] font-semibold text-muted-foreground">{t('reports.profitLabel')}</Text>
               <Text
                 className={cn(
                   'mt-1 text-base font-extrabold',
@@ -961,7 +1359,7 @@ function StockPurchaseSaleScreen({ onBack }: { onBack: () => void }) {
             </View>
           </View>
 
-          {activeRows.length > 0 ? (
+          {filteredRows.length > 0 ? (
             <View className="mt-3 flex-row gap-2">
               <Pressable
                 onPress={() => void exportExcel()}
@@ -974,7 +1372,7 @@ function StockPurchaseSaleScreen({ onBack }: { onBack: () => void }) {
                 ) : (
                   <FileSpreadsheet size={18} color={colors.primary} />
                 )}
-                <Text className="text-sm font-bold text-foreground">Excel</Text>
+                <Text className="text-sm font-bold text-foreground">{t('reports.excel')}</Text>
               </Pressable>
               <Pressable
                 onPress={() => void exportPdf()}
@@ -987,18 +1385,21 @@ function StockPurchaseSaleScreen({ onBack }: { onBack: () => void }) {
                 ) : (
                   <FileText size={18} color={colors.primary} />
                 )}
-                <Text className="text-sm font-bold text-foreground">PDF</Text>
+                <Text className="text-sm font-bold text-foreground">{t('reports.pdfTitle')}</Text>
               </Pressable>
             </View>
           ) : null}
 
           <Text className="mb-2 mt-5 text-sm font-bold text-muted-foreground">{listHint}</Text>
 
-          {activeRows.length === 0 ? (
-            <EmptyState label="Seçilen tarih aralığında alış/satış hareketi bulunamadı." />
+          {filteredRows.length === 0 ? (
+            <EmptyState
+              title={query.trim() ? t('reports.notFound') : t('reports.emptyPeriod')}
+              label={query.trim() ? t('reports.emptyProfitSearch') : t('reports.emptyProfitPeriod')}
+            />
           ) : groupBy === 'vehicle' ? (
             <View className="flex flex-col gap-3">
-              {vehicleRows.map((r) => (
+              {filteredVehicleRows.map((r) => (
                 <Pressable
                   key={r.vehicleId}
                   onPress={() => void openVehicleDetail(r)}
@@ -1014,7 +1415,7 @@ function StockPurchaseSaleScreen({ onBack }: { onBack: () => void }) {
                   <Text className="mt-0.5 text-xs text-muted-foreground" numberOfLines={1}>
                     {[r.brand, r.model].filter(Boolean).join(' ')}
                     {r.customerName ? ` · ${r.customerName}` : ''}
-                    {` · ${r.totalQuantity} adet`}
+                    {` · ${t('reports.qtyAdet', { n: r.totalQuantity })}`}
                   </Text>
                   <ProfitAmounts
                     purchase={r.totalPurchaseAmount}
@@ -1026,7 +1427,7 @@ function StockPurchaseSaleScreen({ onBack }: { onBack: () => void }) {
             </View>
           ) : groupBy === 'supplier' ? (
             <View className="flex flex-col gap-3">
-              {supplierRows.map((r, i) => (
+              {filteredSupplierRows.map((r, i) => (
                 <Pressable
                   key={`${r.source}-${r.supplierId ?? 'x'}-${i}`}
                   onPress={() => void openSupplierDetail(r)}
@@ -1038,11 +1439,11 @@ function StockPurchaseSaleScreen({ onBack }: { onBack: () => void }) {
                       {r.supplierName}
                     </Text>
                     <Text className="rounded-full bg-secondary px-2 py-0.5 text-[10px] font-bold text-muted-foreground">
-                      {r.source === 'disaridan' ? 'Dışarıdan' : 'Stok'}
+                      {r.source === 'disaridan' ? t('reports.sourceExternal') : t('reports.sourceStock')}
                     </Text>
                     <ChevronRight size={18} color={colors.mutedForeground} />
                   </View>
-                  <Text className="mt-0.5 text-xs text-muted-foreground">{r.totalQuantity} adet kullanıldı</Text>
+                  <Text className="mt-0.5 text-xs text-muted-foreground">{t('reports.qtyUsed', { qty: r.totalQuantity })}</Text>
                   <ProfitAmounts
                     purchase={r.totalPurchaseAmount}
                     sale={r.totalSaleAmount}
@@ -1053,7 +1454,7 @@ function StockPurchaseSaleScreen({ onBack }: { onBack: () => void }) {
             </View>
           ) : (
             <View className="flex flex-col gap-3">
-              {productRows.map((r, i) => (
+              {filteredProductRows.map((r, i) => (
                 <Pressable
                   key={`${r.stockProductId ?? 'x'}-${r.name}-${i}`}
                   onPress={() => void openProductDetail(r)}
@@ -1066,7 +1467,7 @@ function StockPurchaseSaleScreen({ onBack }: { onBack: () => void }) {
                     </Text>
                     <ChevronRight size={18} color={colors.mutedForeground} />
                   </View>
-                  <Text className="mt-0.5 text-xs text-muted-foreground">{r.totalQuantity} adet kullanıldı</Text>
+                  <Text className="mt-0.5 text-xs text-muted-foreground">{t('reports.qtyUsed', { qty: r.totalQuantity })}</Text>
                   <ProfitAmounts
                     purchase={r.totalPurchaseAmount}
                     sale={r.totalSaleAmount}
@@ -1085,8 +1486,8 @@ function StockPurchaseSaleScreen({ onBack }: { onBack: () => void }) {
           setDetailTitle(null)
           setDetail([])
         }}
-        title={detailTitle ?? 'Hareketler'}
-        subtitle={`${range.rangeLabel} · ${detail.length} hareket`}
+        title={detailTitle ?? t('reports.movementsTitle')}
+        subtitle={t('reports.movementsSubCount', { range: range.rangeLabel, n: detail.length })}
       >
         {detailLoading ? (
           <View className="items-center py-8">
@@ -1094,7 +1495,7 @@ function StockPurchaseSaleScreen({ onBack }: { onBack: () => void }) {
           </View>
         ) : detail.length === 0 ? (
           <Text className="py-6 text-center text-sm text-muted-foreground">
-            Bu aralıkta hareket bulunamadı.
+            {t('reports.noMovementsInRange')}
           </Text>
         ) : (
           <View className="flex flex-col gap-2">
@@ -1102,7 +1503,7 @@ function StockPurchaseSaleScreen({ onBack }: { onBack: () => void }) {
               const purchase = (d.purchasePrice ?? 0) * d.quantity
               const sale = d.unitPrice * d.quantity
               const profit = sale - purchase
-              const partLabel = d.partName?.trim() || 'Parça'
+              const partLabel = d.partName?.trim() || t('reports.partFallback')
               return (
                 <View key={i} className="rounded-xl border border-border bg-card px-3 py-2.5">
                   <View className="flex-row items-start justify-between gap-2">
@@ -1114,10 +1515,12 @@ function StockPurchaseSaleScreen({ onBack }: { onBack: () => void }) {
                   <Text className="mt-0.5 text-xs text-muted-foreground">
                     {d.plate}
                     {d.customerName ? ` · ${d.customerName}` : ''}
-                    {` · ${d.quantity} adet`}
+                    {` · ${t('reports.qtyAdet', { n: d.quantity })}`}
                   </Text>
                   {d.supplierName ? (
-                    <Text className="mt-0.5 text-[11px] text-muted-foreground">Kaynak: {d.supplierName}</Text>
+                    <Text className="mt-0.5 text-[11px] text-muted-foreground">
+                      {t('reports.sourceLine', { name: d.supplierName })}
+                    </Text>
                   ) : null}
                   <ProfitAmounts purchase={purchase} sale={sale} profit={profit} />
                 </View>
@@ -1130,7 +1533,7 @@ function StockPurchaseSaleScreen({ onBack }: { onBack: () => void }) {
             setDetailTitle(null)
             setDetail([])
           }}
-          label="Kapat"
+          label={t('common.close')}
         />
       </AppSheet>
     </View>
@@ -1144,6 +1547,7 @@ function StockPurchaseSaleScreen({ onBack }: { onBack: () => void }) {
 function AccountLedgerScreen({ onBack }: { onBack: () => void }) {
   const range = usePeriodRange()
   const [rows, setRows] = useState<AccountLedgerRow[]>([])
+  const [query, setQuery] = useState('')
   const [loading, setLoading] = useState(true)
   const [detailRow, setDetailRow] = useState<AccountLedgerRow | null>(null)
   const [customerEntries, setCustomerEntries] = useState<CustomerLedgerEntry[]>([])
@@ -1166,6 +1570,20 @@ function AccountLedgerScreen({ onBack }: { onBack: () => void }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [range.from, range.to])
 
+  const filteredRows = useMemo(
+    () =>
+      rows.filter((r) =>
+        reportQueryMatch(
+          query,
+          r.accountName,
+          r.accountType === 'tedarikci'
+            ? `${t('reports.accountSupplier')} tedarikçi tedarikci lieferant`
+            : `${t('reports.accountCustomer')} müşteri musteri cari kunde`,
+        ),
+      ),
+    [rows, query],
+  )
+
   async function openDetail(row: AccountLedgerRow) {
     setDetailRow(row)
     setCustomerEntries([])
@@ -1187,13 +1605,20 @@ function AccountLedgerScreen({ onBack }: { onBack: () => void }) {
     }
   }
 
-  const totalDebit = rows.reduce((s, r) => s + r.totalDebit, 0)
-  const totalCredit = rows.reduce((s, r) => s + r.totalCredit, 0)
+  const totalDebit = filteredRows.reduce((s, r) => s + r.totalDebit, 0)
+  const totalCredit = filteredRows.reduce((s, r) => s + r.totalCredit, 0)
 
   return (
     <View className="flex-1">
-      <ReportHeader title="Cari Hareket Raporu" subtitle={range.rangeLabel} onBack={onBack} />
+      <ReportHeader title={t('reports.ledgerTitle')} subtitle={range.rangeLabel} onBack={onBack} />
       <PeriodBar {...range} />
+      <View className="px-5 pb-2">
+        <ReportSearchBar
+          value={query}
+          onChange={setQuery}
+          placeholder={t('reports.ledgerSearchPh')}
+        />
+      </View>
 
       {loading ? (
         <View className="flex-1 items-center justify-center">
@@ -1203,26 +1628,27 @@ function AccountLedgerScreen({ onBack }: { onBack: () => void }) {
         <ScrollView className="flex-1" contentContainerClassName="px-5 pb-10">
           <View className="flex-row gap-3">
             <View className="flex-1 rounded-2xl border border-border bg-card p-4" style={cardShadow}>
-              <Text className="text-xs font-semibold text-muted-foreground">Toplam Borç</Text>
+              <Text className="text-xs font-semibold text-muted-foreground">{t('reports.ledgerTotalDebit')}</Text>
               <Text className="mt-1 text-lg font-extrabold text-destructive">{formatCurrency(totalDebit)}</Text>
-              <Text className="mt-0.5 text-[10px] text-muted-foreground">İş emri + tedarikçi alış</Text>
+              <Text className="mt-0.5 text-[10px] text-muted-foreground">{t('reports.ledgerDebitHint')}</Text>
             </View>
             <View className="flex-1 rounded-2xl border border-border bg-card p-4" style={cardShadow}>
-              <Text className="text-xs font-semibold text-muted-foreground">Tahsilat / Ödeme</Text>
+              <Text className="text-xs font-semibold text-muted-foreground">{t('reports.ledgerTotalCredit')}</Text>
               <Text className="mt-1 text-lg font-extrabold text-chart-2">{formatCurrency(totalCredit)}</Text>
-              <Text className="mt-0.5 text-[10px] text-muted-foreground">Müşteri tahsilat + tedarikçi ödeme</Text>
+              <Text className="mt-0.5 text-[10px] text-muted-foreground">{t('reports.ledgerCreditHint')}</Text>
             </View>
           </View>
 
-          <Text className="mb-2 mt-5 text-sm font-bold text-muted-foreground">
-            Hareketi olan cariler · detay için dokun
-          </Text>
+          <Text className="mb-2 mt-5 text-sm font-bold text-muted-foreground">{t('reports.ledgerListHint')}</Text>
 
-          {rows.length === 0 ? (
-            <EmptyState label="Seçilen tarih aralığında cari hareketi bulunamadı." />
+          {filteredRows.length === 0 ? (
+            <EmptyState
+              title={query.trim() ? t('reports.notFound') : t('reports.emptyPeriod')}
+              label={query.trim() ? t('reports.ledgerEmptySearch') : t('reports.ledgerEmptyPeriod')}
+            />
           ) : (
             <View className="flex flex-col gap-3">
-              {rows.map((r) => (
+              {filteredRows.map((r) => (
                 <Pressable
                   key={`${r.accountType}-${r.accountId}`}
                   onPress={() => void openDetail(r)}
@@ -1246,8 +1672,14 @@ function AccountLedgerScreen({ onBack }: { onBack: () => void }) {
                       {r.accountName}
                     </Text>
                     <Text className="mt-0.5 text-xs text-muted-foreground">
-                      {r.accountType === 'tedarikci' ? 'Tedarikçi' : 'Müşteri'} · {r.movementCount} hareket · Bakiye{' '}
-                      {formatCurrency(r.currentBalance)}
+                      {t('reports.accountRowMeta', {
+                        type:
+                          r.accountType === 'tedarikci'
+                            ? t('reports.accountSupplier')
+                            : t('reports.accountCustomer'),
+                        count: r.movementCount,
+                        balance: formatCurrency(r.currentBalance),
+                      })}
                     </Text>
                   </View>
                   <View className="items-end">
@@ -1272,7 +1704,7 @@ function AccountLedgerScreen({ onBack }: { onBack: () => void }) {
           setCustomerEntries([])
           setSupplierTxs([])
         }}
-        title={detailRow?.accountName ?? 'Hareketler'}
+        title={detailRow?.accountName ?? t('reports.movementsTitle')}
         subtitle={range.rangeLabel}
       >
         {detailLoading ? (
@@ -1281,12 +1713,12 @@ function AccountLedgerScreen({ onBack }: { onBack: () => void }) {
           </View>
         ) : detailRow?.accountType === 'tedarikci' ? (
           supplierTxs.length === 0 ? (
-            <Text className="py-6 text-center text-sm text-muted-foreground">Bu aralıkta hareket bulunamadı.</Text>
+            <Text className="py-6 text-center text-sm text-muted-foreground">{t('reports.noMovementsInRange')}</Text>
           ) : (
             <SupplierTxGroupedList transactions={supplierTxs} onPress={setSelectedTx} compact />
           )
         ) : customerEntries.length === 0 ? (
-          <Text className="py-6 text-center text-sm text-muted-foreground">Bu aralıkta hareket bulunamadı.</Text>
+          <Text className="py-6 text-center text-sm text-muted-foreground">{t('reports.noMovementsInRange')}</Text>
         ) : (
           <View className="flex flex-col gap-2">
             {customerEntries.map((e, i) => (
@@ -1316,7 +1748,7 @@ function AccountLedgerScreen({ onBack }: { onBack: () => void }) {
             setCustomerEntries([])
             setSupplierTxs([])
           }}
-          label="Kapat"
+          label={t('common.close')}
         />
       </AppSheet>
 
@@ -1355,7 +1787,7 @@ function SalesReportScreen({ onBack }: { onBack: () => void }) {
 
   return (
     <View className="flex-1">
-      <ReportHeader title="Satış Raporu" subtitle={range.rangeLabel} onBack={onBack} />
+      <ReportHeader title={t('reports.salesTitle')} subtitle={range.rangeLabel} onBack={onBack} />
       <PeriodBar {...range} />
 
       {loading || !report ? (
@@ -1365,43 +1797,45 @@ function SalesReportScreen({ onBack }: { onBack: () => void }) {
       ) : (
         <ScrollView className="flex-1" contentContainerClassName="px-5 pb-10">
           <View className="rounded-2xl bg-foreground px-5 py-4">
-            <Text className="text-sm font-semibold text-background/80">Toplam Ciro</Text>
+            <Text className="text-sm font-semibold text-background/80">{t('reports.salesTotalRevenue')}</Text>
             <Text className="mt-1 text-3xl font-extrabold text-background">
               {formatCurrency(report.totalRevenue)}
             </Text>
             <Text className="mt-0.5 text-xs text-background/60">
-              Dönemde açılan {report.workOrderCount} iş emri · İskonto{' '}
-              {formatCurrency(report.totalDiscount)}
+              {t('reports.salesPeriodSummary', {
+                orders: report.workOrderCount,
+                discount: formatCurrency(report.totalDiscount),
+              })}
             </Text>
           </View>
 
           <View className="mt-3 flex-row gap-3">
             <View className="flex-1 rounded-2xl border border-border bg-card p-4" style={cardShadow}>
-              <Text className="text-xs font-semibold text-muted-foreground">Dönem Tahsilatı</Text>
+              <Text className="text-xs font-semibold text-muted-foreground">{t('reports.periodCollection')}</Text>
               <Text className="mt-1 text-lg font-extrabold text-chart-2">
                 {formatCurrency(report.totalPaid)}
               </Text>
-              <Text className="mt-0.5 text-[10px] text-muted-foreground">Bu aralıkta alınan ödemeler</Text>
+              <Text className="mt-0.5 text-[10px] text-muted-foreground">{t('reports.periodCollectionHint')}</Text>
             </View>
             <View className="flex-1 rounded-2xl border border-border bg-card p-4" style={cardShadow}>
-              <Text className="text-xs font-semibold text-muted-foreground">Açık Bakiye</Text>
+              <Text className="text-xs font-semibold text-muted-foreground">{t('reports.openBalance')}</Text>
               <Text className="mt-1 text-lg font-extrabold text-destructive">
                 {formatCurrency(report.totalOutstanding ?? 0)}
               </Text>
-              <Text className="mt-0.5 text-[10px] text-muted-foreground">Dönem işlerinden kalan</Text>
+              <Text className="mt-0.5 text-[10px] text-muted-foreground">{t('reports.openBalanceHint')}</Text>
             </View>
           </View>
 
           <Text className="mb-2 mt-5 text-sm font-bold text-muted-foreground">
-            Ödeme Yöntemi · dönem tahsilatı dağılımı
+            {t('reports.payMethodDistribution')}
           </Text>
           <View className="flex flex-col gap-2">
             {(
               [
-                { label: 'Nakit', value: report.nakit },
-                { label: 'Kart', value: report.kart },
-                { label: 'Havale', value: report.havale },
-                { label: 'Diğer', value: report.diger },
+                { label: payMethodLabel('nakit'), value: report.nakit },
+                { label: payMethodLabel('kart'), value: report.kart },
+                { label: payMethodLabel('havale'), value: report.havale },
+                { label: payMethodLabel('diger'), value: report.diger },
               ] as const
             )
               .filter((m) => m.value > 0)
@@ -1415,39 +1849,39 @@ function SalesReportScreen({ onBack }: { onBack: () => void }) {
                 </View>
               ))}
             {report.nakit + report.kart + report.havale + report.diger === 0 ? (
-              <Text className="py-2 text-center text-sm text-muted-foreground">Bu aralıkta tahsilat yok.</Text>
+              <Text className="py-2 text-center text-sm text-muted-foreground">{t('reports.noCollectionInRange')}</Text>
             ) : null}
           </View>
 
           <RankedSalesSection
-            title="En Çok Yapılan İşler"
-            emptyText="Bu aralıkta işçilik kaydı yok."
+            title={t('reports.topJobs')}
+            emptyText={t('reports.noLaborInRange')}
             rows={report.topJobs.map((j) => ({
               key: j.title,
               label: j.title,
-              meta: `${j.count} kez`,
+              meta: t('reports.timesMeta', { n: j.count }),
               amount: j.totalAmount,
             }))}
           />
 
           <RankedSalesSection
-            title="En Çok Satılan Hizmetler"
-            emptyText="Bu aralıkta hizmet kaydı yok."
+            title={t('reports.topServices')}
+            emptyText={t('reports.noServicesInRange')}
             rows={report.topServices.map((s) => ({
               key: s.title,
               label: s.title,
-              meta: `${s.count} kez`,
+              meta: t('reports.timesMeta', { n: s.count }),
               amount: s.totalAmount,
             }))}
           />
 
           <RankedSalesSection
-            title="En Çok Satılan Yedek Parçalar"
-            emptyText="Bu aralıkta yedek parça satışı yok."
+            title={t('reports.topParts')}
+            emptyText={t('reports.noPartsInRange')}
             rows={report.topParts.map((p) => ({
               key: p.name,
               label: p.name,
-              meta: `${p.quantity} adet`,
+              meta: t('reports.qtyAdet', { n: p.quantity }),
               amount: p.totalAmount,
             }))}
           />

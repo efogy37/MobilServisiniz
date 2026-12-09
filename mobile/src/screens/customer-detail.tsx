@@ -24,8 +24,9 @@ import { TextField, TextArea } from '@/components/form-field'
 import {
   SupplierTxDetailSheet,
   SupplierTxGroupedList,
-  SUPPLIER_TX_LABELS,
+  supplierTxLabel,
 } from '@/components/supplier-tx-detail'
+import { payMethodLabel, t } from '@/i18n'
 import {
   formatCurrency,
   formatDateTime,
@@ -130,7 +131,7 @@ export function CustomerDetail({
           <View className="mt-4 rounded-2xl border border-border bg-card px-5 py-4" style={cardShadow}>
             <View className="flex-row items-center gap-2">
               <Wallet size={16} color={colors.primary} />
-              <Text className="text-sm font-semibold text-muted-foreground">Müşteri Alacağı</Text>
+              <Text className="text-sm font-semibold text-muted-foreground">{t('customerDetail.receivable')}</Text>
             </View>
             <Text
               className={
@@ -143,8 +144,8 @@ export function CustomerDetail({
             </Text>
             <Text className="mt-0.5 text-xs text-muted-foreground">
               {(customer.balance ?? 0) > 0
-                ? 'Ödenmemiş iş emri bakiyeleri toplamı.'
-                : 'Açık alacak bulunmuyor.'}
+                ? t('customerDetail.receivableHint')
+                : t('customerDetail.noReceivable')}
             </Text>
           </View>
         ) : null}
@@ -153,7 +154,7 @@ export function CustomerDetail({
           <SupplierLedgerSection customerId={customer.id} onChanged={onChanged} />
         ) : null}
 
-        <Text className="mb-2 mt-6 text-sm font-bold text-muted-foreground">Araçlar</Text>
+        <Text className="mb-2 mt-6 text-sm font-bold text-muted-foreground">{t('customerDetail.vehicles')}</Text>
         {loading ? (
           <ActivityIndicator color={colors.primary} />
         ) : vehicles.length === 0 ? (
@@ -162,7 +163,7 @@ export function CustomerDetail({
               <CarFront size={28} color={colors.mutedForeground} />
             </View>
             <Text className="mt-3 text-sm font-medium text-muted-foreground">
-              Kayıtlı araç yok.
+              {t('customerDetail.noVehicles')}
             </Text>
           </View>
         ) : (
@@ -218,7 +219,7 @@ function CustomerVehicleExpandable({
       })
       .catch((e) => {
         if (active) {
-          setError(e instanceof Error ? e.message : 'Geçmiş yüklenemedi.')
+          setError(e instanceof Error ? e.message : t('customerDetail.historyFailed'))
           setHistory(null)
         }
       })
@@ -249,7 +250,7 @@ function CustomerVehicleExpandable({
             {vehicle.brand} {vehicle.model}
           </Text>
           <Text className="mt-1 text-xs text-muted-foreground">
-            {expanded ? 'Hizmet ve ürünleri gizle' : 'Hizmet ve ürünleri gör'}
+            {expanded ? t('customerDetail.hideServices') : t('customerDetail.showServices')}
           </Text>
         </View>
         {expanded ? (
@@ -269,7 +270,7 @@ function CustomerVehicleExpandable({
             <Text className="py-3 text-xs text-destructive">{error}</Text>
           ) : !history || history.visits.length === 0 ? (
             <Text className="py-3 text-xs text-muted-foreground">
-              Bu araç için servis kaydı yok.
+              {t('customerDetail.noServiceRecords')}
             </Text>
           ) : (
             <View className="gap-3">
@@ -289,7 +290,7 @@ function CustomerVehicleExpandable({
             onPress={onOpenVehicle}
             className="mt-3 h-11 flex-row items-center justify-center gap-1.5 rounded-xl bg-secondary active:opacity-90"
           >
-            <Text className="text-sm font-bold text-secondary-foreground">Yeni servis kaydı</Text>
+            <Text className="text-sm font-bold text-secondary-foreground">{t('customerDetail.newServiceRecord')}</Text>
             <ChevronRight size={16} color={colors.secondaryForeground} />
           </Pressable>
         </View>
@@ -326,7 +327,7 @@ function VisitHistoryBlock({
 
       {!hasServices && !hasParts ? (
         <Text className="mt-2 text-xs text-muted-foreground">
-          Bu kayıtta hizmet veya ürün yok.
+          {t('customerDetail.noItemsOnRecord')}
         </Text>
       ) : (
         <View className="mt-2 gap-2">
@@ -335,7 +336,7 @@ function VisitHistoryBlock({
               <View className="mb-1 flex-row items-center gap-1.5">
                 <Wrench size={12} color={colors.mutedForeground} />
                 <Text className="text-[11px] font-bold uppercase tracking-wide text-muted-foreground">
-                  Hizmetler
+                  {t('customerDetail.services')}
                 </Text>
               </View>
               {visit.services.map((s) => (
@@ -359,7 +360,7 @@ function VisitHistoryBlock({
               <View className="mb-1 flex-row items-center gap-1.5">
                 <Package size={12} color={colors.mutedForeground} />
                 <Text className="text-[11px] font-bold uppercase tracking-wide text-muted-foreground">
-                  Ürünler
+                  {t('customerDetail.products')}
                 </Text>
               </View>
               {visit.parts.map((p) => (
@@ -386,7 +387,7 @@ function VisitHistoryBlock({
           onPress={onOpenWorkOrder}
           className="mt-2.5 h-10 flex-row items-center justify-center gap-1 rounded-lg border border-border bg-card active:opacity-90"
         >
-          <Text className="text-xs font-bold text-foreground">Servis kaydına git</Text>
+          <Text className="text-xs font-bold text-foreground">{t('customerDetail.goToWorkOrder')}</Text>
           <ChevronRight size={14} color={colors.foreground} />
         </Pressable>
       ) : null}
@@ -419,7 +420,7 @@ function SupplierLedgerSection({
       const l = await getSupplierLedger(customerId)
       setLedger(l)
     } catch (e) {
-      Alert.alert('Hata', e instanceof Error ? e.message : 'Cari bilgisi yüklenemedi.')
+      Alert.alert(t('alerts.errorTitle'), e instanceof Error ? e.message : t('customerDetail.ledgerFailed'))
     } finally {
       setLoading(false)
     }
@@ -466,7 +467,7 @@ function SupplierLedgerSection({
   async function saveForm() {
     const value = Number(String(amount).replace(',', '.'))
     if (!Number.isFinite(value) || value <= 0) {
-      Alert.alert('Geçersiz tutar', "0'dan büyük bir tutar girin.")
+      Alert.alert(t('alerts.invalidAmount'), t('customerDetail.invalidAmount'))
       return
     }
     setSaving(true)
@@ -498,7 +499,7 @@ function SupplierLedgerSection({
       onChanged()
       closeForm()
     } catch (e) {
-      Alert.alert('Hata', e instanceof Error ? e.message : 'Kayıt başarısız.')
+      Alert.alert(t('alerts.errorTitle'), e instanceof Error ? e.message : t('customerDetail.recordFailed'))
     } finally {
       setSaving(false)
     }
@@ -506,12 +507,15 @@ function SupplierLedgerSection({
 
   function confirmDelete(tx: SupplierTransaction) {
     Alert.alert(
-      'Hareketi sil',
-      `${SUPPLIER_TX_LABELS[tx.type] ?? tx.type} · ${formatCurrency(tx.amount)} silinsin mi?`,
+      t('customerDetail.deleteMovement'),
+      t('customerDetail.deleteMovementBody', {
+        type: supplierTxLabel(tx.type),
+        amount: formatCurrency(tx.amount),
+      }),
       [
-        { text: 'İptal', style: 'cancel' },
+        { text: t('common.cancelAlt'), style: 'cancel' },
         {
-          text: 'Sil',
+          text: t('common.delete'),
           style: 'destructive',
           onPress: async () => {
             try {
@@ -519,7 +523,7 @@ function SupplierLedgerSection({
               setLedger(l)
               onChanged()
             } catch (e) {
-              Alert.alert('Hata', e instanceof Error ? e.message : 'Silinemedi.')
+              Alert.alert(t('alerts.errorTitle'), e instanceof Error ? e.message : t('customerDetail.deleteFailed'))
             }
           },
         },
@@ -538,13 +542,13 @@ function SupplierLedgerSection({
   const { supplier, transactions } = ledger
   const formTitle =
     formMode === 'pay'
-      ? 'Tedarikçiye Ödeme'
+      ? t('customerDetail.paySupplier')
       : formMode === 'discount'
-        ? 'Tedarikçi İskontosu'
+        ? t('customerDetail.supplierDiscount')
         : formMode === 'edit'
           ? editTx?.type === 'iskonto'
-            ? 'İskontosu Düzenle'
-            : 'Tedarikçi Ödemesini Düzenle'
+            ? t('customerDetail.editDiscount')
+            : t('customerDetail.editSupplierPay')
           : ''
 
   return (
@@ -552,15 +556,13 @@ function SupplierLedgerSection({
       <View className="rounded-2xl bg-foreground px-5 py-4">
         <View className="flex-row items-center gap-2">
           <Wallet size={16} color={colors.background} />
-          <Text className="text-sm font-semibold text-background/80">Tedarikçi Borcu</Text>
+          <Text className="text-sm font-semibold text-background/80">{t('customerDetail.supplierDebt')}</Text>
         </View>
         <Text className="mt-1 text-2xl font-extrabold text-background">
           {formatCurrency(supplier.balance)}
         </Text>
         <Text className="mt-0.5 text-xs text-background/60">
-          {supplier.balance > 0
-            ? 'Dışarıdan alımlardan biriken borç. Aşağıdan ödeme/iskonto yazın.'
-            : 'Bu tedarikçiye güncel borç yok.'}
+          {supplier.balance > 0 ? t('customerDetail.debtHint') : t('customerDetail.noDebt')}
         </Text>
       </View>
 
@@ -571,7 +573,7 @@ function SupplierLedgerSection({
         >
           <Text className="text-base font-bold text-foreground">{formTitle}</Text>
           <TextField
-            label="Tutar (₺)"
+            label={t('customerDetail.amountLabel')}
             value={amount}
             onChange={setAmount}
             inputMode="numeric"
@@ -580,14 +582,14 @@ function SupplierLedgerSection({
           {(formMode === 'pay' || (formMode === 'edit' && editTx?.type === 'odeme')) && (
             <View>
               <Text className="mb-2 text-xs font-bold uppercase tracking-wide text-muted-foreground">
-                Yöntem
+                {t('common.method')}
               </Text>
               <View className="flex-row gap-2">
                 {(
                   [
-                    { key: 'nakit', label: 'Nakit' },
-                    { key: 'kart', label: 'Kart' },
-                    { key: 'havale', label: 'Havale' },
+                    { key: 'nakit', label: payMethodLabel('nakit') },
+                    { key: 'kart', label: payMethodLabel('kart') },
+                    { key: 'havale', label: payMethodLabel('havale') },
                   ] as const
                 ).map((m) => {
                   const active = method === m.key
@@ -617,11 +619,11 @@ function SupplierLedgerSection({
             </View>
           )}
           <TextArea
-            label="Açıklama (isteğe bağlı)"
+            label={t('customerDetail.noteOptional')}
             value={description}
             onChange={setDescription}
             rows={2}
-            placeholder={formMode === 'discount' ? 'Örn: Kampanya iskontosu' : 'Örn: Nakit ödeme'}
+            placeholder={formMode === 'discount' ? t('customerDetail.noteDiscountPh') : t('customerDetail.notePayPh')}
           />
           <View className="flex-row gap-2">
             <Pressable
@@ -630,14 +632,14 @@ function SupplierLedgerSection({
               className="h-12 flex-1 items-center justify-center rounded-xl bg-accent"
             >
               <Text className="text-sm font-extrabold text-accent-foreground">
-                {saving ? 'Kaydediliyor...' : 'Kaydet'}
+                {saving ? t('common.saving') : t('common.save')}
               </Text>
             </Pressable>
             <Pressable
               onPress={closeForm}
               className="h-12 items-center justify-center rounded-xl bg-secondary px-5"
             >
-              <Text className="text-sm font-bold text-secondary-foreground">Vazgeç</Text>
+              <Text className="text-sm font-bold text-secondary-foreground">{t('common.cancel')}</Text>
             </Pressable>
           </View>
         </View>
@@ -648,20 +650,20 @@ function SupplierLedgerSection({
             className="h-14 flex-1 flex-row items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-primary/30 bg-primary/5 active:bg-primary/10"
           >
             <Plus size={20} color={colors.primary} />
-            <Text className="text-base font-bold text-primary">Tedarikçiye Öde</Text>
+            <Text className="text-base font-bold text-primary">{t('customerDetail.paySupplierBtn')}</Text>
           </Pressable>
           <Pressable
             onPress={openDiscount}
             className="h-14 flex-1 flex-row items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-primary/30 bg-primary/5 active:bg-primary/10"
           >
             <Plus size={20} color={colors.primary} />
-            <Text className="text-base font-bold text-primary">İskonto</Text>
+            <Text className="text-base font-bold text-primary">{t('customerDetail.discountBtn')}</Text>
           </Pressable>
         </View>
       )}
 
       <Text className="mb-2 mt-5 text-sm font-bold text-muted-foreground">
-        Hareketler · tarihe göre
+        {t('customerDetail.movementsByDate')}
       </Text>
       {transactions.length === 0 ? (
         <View className="items-center py-10">
@@ -669,7 +671,7 @@ function SupplierLedgerSection({
             <Receipt size={28} color={colors.mutedForeground} />
           </View>
           <Text className="mt-3 text-sm font-medium text-muted-foreground">
-            Henüz hareket kaydı yok.
+            {t('customerDetail.noMovements')}
           </Text>
         </View>
       ) : (

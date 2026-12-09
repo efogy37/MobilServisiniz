@@ -13,7 +13,11 @@ Cloudflare Dashboard > ilgili domain > **DNS > Records > + Add record** ile 3 ka
 |---|---|---|---|---|
 | A | `api` | `31.57.33.85` | Proxied (turuncu bulut) | Auto |
 | A | `panel` | `31.57.33.85` | Proxied (turuncu bulut) | Auto |
+| A | `app` | `31.57.33.85` | Proxied (turuncu bulut) | Auto |
+| A | `app-de` | `31.57.33.85` | Proxied (turuncu bulut) | Auto |
 | A | `yonetim` | `31.57.33.85` | **DNS only** (gri bulut) | Auto |
+
+`app-de` = Almanca web/PWA (`https://app-de.mobilservisiniz.com`). IIS: `06-Create-Web-De-Site.ps1`.
 
 `yonetim` icin DNS-only onerilir: Platform'un APK yukleme formu 120 MB'a kadar dosya kabul
 ediyor, Cloudflare Free plan istek govdesini 100 MB ile siniriyor. DNS-only oldugunda trafik

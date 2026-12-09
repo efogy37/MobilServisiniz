@@ -248,6 +248,10 @@ export async function getCurrentUser(): Promise<CurrentUser | null> {
   return { id, name, role: role ?? 'personel' }
 }
 
+export async function persistUserRole(role: string): Promise<void> {
+  await AsyncStorage.setItem(USER_ROLE_KEY, role.trim() || 'personel')
+}
+
 export async function clearSession() {
   token = null
   cachedLicense = null
@@ -379,6 +383,8 @@ async function api<T>(
       if (body.error.includes('telefon numarasıyla')) throw new PhoneConflictError(body.error)
       if (body.error.includes('tamamlanmış')) throw new WorkOrderCompletedError(body.error)
       if (body.error.includes('farklı bir günde')) throw new WorkOrderReopenBlockedError(body.error)
+      if (body.error.includes('kategori adı zaten') || body.error.includes('hizmet adı zaten'))
+        throw new Error(body.error)
       throw new Error(body.error)
     }
     let msg = `HTTP ${res.status}`
@@ -435,7 +441,7 @@ type WoDetail = {
     city?: string
   }
   complaints: { id: string; description: string; createdAt: string; category?: string }[]
-  services: { id: string; title: string; price: number }[]
+  services: { id: string; title: string; price: number; serviceCatalogId?: string | null }[]
   parts: {
     id: string
     name: string
@@ -503,6 +509,7 @@ function mapWorkOrder(wo: WoDetail): Vehicle {
       id: s.id,
       title: s.title,
       price: Number(s.price),
+      catalogId: s.serviceCatalogId || undefined,
     })),
     products: wo.parts.map((p) => ({
       id: p.id,
@@ -549,7 +556,8 @@ export async function loginUser(
     await AsyncStorage.setItem(TOKEN_KEY, res.token)
     await AsyncStorage.setItem(USER_KEY, res.user.fullName)
     await AsyncStorage.setItem(USER_ID_KEY, res.user.id)
-    await AsyncStorage.setItem(USER_ROLE_KEY, res.activeShop?.role ?? 'personel')
+    const shop = res.activeShop as { role?: string; Role?: string } | undefined
+    await AsyncStorage.setItem(USER_ROLE_KEY, shop?.role ?? shop?.Role ?? 'personel')
     if (res.activeShop?.tenantCode) {
       await AsyncStorage.setItem(TENANT_CODE_KEY, res.activeShop.tenantCode)
     }
@@ -584,6 +592,158 @@ export async function fetchEntitlements(): Promise<PlanEntitlements | null> {
   } catch {
     return cachedEntitlements
   }
+}
+
+export type AccountProfile = {
+  id: string
+  fullName: string
+  phone: string
+  username?: string | null
+  email?: string | null
+  role: string
+  title?: string | null
+  isOwner: boolean
+}
+
+export type ShopUser = {
+  userId: string
+  fullName: string
+  phone: string
+  username?: string | null
+  role: string
+  title?: string | null
+  isOwner: boolean
+  isActive: boolean
+  joinedAt: string
+}
+
+export type ShopUsersReport = {
+  users: ShopUser[]
+  activeCount: number
+  maxUsers: number | null
+}
+
+function mapAccountProfile(raw: any): AccountProfile {
+  return {
+    id: raw.id ?? raw.Id,
+    fullName: raw.fullName ?? raw.FullName ?? '',
+    phone: raw.phone ?? raw.Phone ?? '',
+    username: raw.username ?? raw.Username ?? null,
+    email: raw.email ?? raw.Email ?? null,
+    role: raw.role ?? raw.Role ?? 'personel',
+    title: raw.title ?? raw.Title ?? null,
+    isOwner: !!(raw.isOwner ?? raw.IsOwner),
+  }
+}
+
+function mapShopUser(raw: any): ShopUser {
+  return {
+    userId: raw.userId ?? raw.UserId,
+    fullName: raw.fullName ?? raw.FullName ?? '',
+    phone: raw.phone ?? raw.Phone ?? '',
+    username: raw.username ?? raw.Username ?? null,
+    role: raw.role ?? raw.Role ?? 'personel',
+    title: raw.title ?? raw.Title ?? null,
+    isOwner: !!(raw.isOwner ?? raw.IsOwner),
+    isActive: !!(raw.isActive ?? raw.IsActive),
+    joinedAt: raw.joinedAt ?? raw.JoinedAt ?? '',
+  }
+}
+
+export async function getAccountProfile(): Promise<AccountProfile> {
+  return mapAccountProfile(await api<any>('/api/account'))
+}
+
+export async function updateAccountProfile(data: {
+  fullName: string
+  phone: string
+  username?: string | null
+}): Promise<AccountProfile> {
+  const raw = await api<any>('/api/account', {
+    method: 'PUT',
+    body: JSON.stringify({
+      fullName: data.fullName,
+      phone: data.phone,
+      username: data.username || null,
+    }),
+  })
+  await AsyncStorage.setItem(USER_KEY, raw.fullName ?? raw.FullName ?? data.fullName)
+  return mapAccountProfile(raw)
+}
+
+export async function changeOwnPassword(currentPassword: string, newPassword: string): Promise<void> {
+  await api<void>('/api/account/password', {
+    method: 'POST',
+    body: JSON.stringify({ currentPassword, newPassword }),
+  })
+}
+
+export async function getShopUsers(): Promise<ShopUsersReport> {
+  const raw = await api<any>('/api/shopusers')
+  const users = (raw.users ?? raw.Users ?? []).map(mapShopUser)
+  const max =
+    raw.maxUsers != null || raw.MaxUsers != null ? Number(raw.maxUsers ?? raw.MaxUsers) : null
+  return {
+    users,
+    activeCount: Number(raw.activeCount ?? raw.ActiveCount ?? users.filter((u: ShopUser) => u.isActive).length),
+    maxUsers: Number.isFinite(max as number) ? max : null,
+  }
+}
+
+export async function createShopUser(data: {
+  fullName: string
+  phone: string
+  password: string
+  role: string
+  title?: string
+  username?: string
+}): Promise<ShopUser> {
+  const raw = await api<any>('/api/shopusers', {
+    method: 'POST',
+    body: JSON.stringify({
+      fullName: data.fullName,
+      phone: data.phone,
+      password: data.password,
+      role: data.role,
+      title: data.title || null,
+      username: data.username || null,
+    }),
+  })
+  return mapShopUser(raw)
+}
+
+export async function updateShopUser(
+  userId: string,
+  data: { fullName: string; phone: string; role: string; title?: string; username?: string },
+): Promise<ShopUser> {
+  const raw = await api<any>(`/api/shopusers/${userId}`, {
+    method: 'PUT',
+    body: JSON.stringify({
+      fullName: data.fullName,
+      phone: data.phone,
+      role: data.role,
+      title: data.title || null,
+      username: data.username || null,
+    }),
+  })
+  return mapShopUser(raw)
+}
+
+export async function resetShopUserPassword(userId: string, newPassword: string): Promise<void> {
+  await api<void>(`/api/shopusers/${userId}/password`, {
+    method: 'POST',
+    body: JSON.stringify({ newPassword }),
+  })
+}
+
+export async function setShopUserActive(userId: string, active: boolean): Promise<void> {
+  await api<void>(`/api/shopusers/${userId}/${active ? 'activate' : 'deactivate'}`, {
+    method: 'POST',
+  })
+}
+
+export async function deleteShopUser(userId: string): Promise<void> {
+  await api<void>(`/api/shopusers/${userId}`, { method: 'DELETE' })
 }
 
 export type AppUpdateInfo = {
@@ -824,21 +984,94 @@ export async function loadStock(): Promise<StockProduct[]> {
   }))
 }
 
-export async function loadServiceCatalog(): Promise<ServiceCatalogItem[]> {
-  const rows = await api<{
-    id: string
-    code?: string
-    name: string
-    category: string
-    defaultPrice: number
-  }[]>('/api/servicecatalog')
-  return rows.map((s) => ({
+function mapServiceCatalog(s: {
+  id: string
+  code?: string
+  name: string
+  category: string
+  defaultPrice: number
+}): ServiceCatalogItem {
+  return {
     id: s.id,
     code: s.code,
     name: s.name,
     category: s.category,
     defaultPrice: Number(s.defaultPrice),
-  }))
+  }
+}
+
+export async function loadServiceCatalog(): Promise<ServiceCatalogItem[]> {
+  const rows = await api<Parameters<typeof mapServiceCatalog>[0][]>('/api/servicecatalog')
+  return rows.map(mapServiceCatalog)
+}
+
+export async function createServiceCatalogItem(data: {
+  name: string
+  category: string
+  defaultPrice: number
+}): Promise<ServiceCatalogItem> {
+  const s = await api<Parameters<typeof mapServiceCatalog>[0]>('/api/servicecatalog', {
+    method: 'POST',
+    body: JSON.stringify({
+      name: data.name,
+      category: data.category,
+      defaultPrice: data.defaultPrice,
+    }),
+  })
+  return mapServiceCatalog(s)
+}
+
+export async function updateServiceCatalogItem(
+  id: string,
+  data: { name: string; category: string; defaultPrice: number },
+): Promise<ServiceCatalogItem> {
+  const s = await api<Parameters<typeof mapServiceCatalog>[0]>(`/api/servicecatalog/${id}`, {
+    method: 'PUT',
+    body: JSON.stringify({
+      name: data.name,
+      category: data.category,
+      defaultPrice: data.defaultPrice,
+    }),
+  })
+  return mapServiceCatalog(s)
+}
+
+export async function deleteServiceCatalogItem(id: string): Promise<void> {
+  await api<void>(`/api/servicecatalog/${id}`, { method: 'DELETE' })
+}
+
+export type ServiceCategory = {
+  code: string
+  label: string
+  sortOrder?: number
+}
+
+function mapServiceCategory(s: {
+  code?: string
+  Code?: string
+  label?: string
+  Label?: string
+  sortOrder?: number
+  SortOrder?: number
+}): ServiceCategory {
+  return {
+    code: String(s.code ?? s.Code ?? ''),
+    label: String(s.label ?? s.Label ?? ''),
+    sortOrder: Number(s.sortOrder ?? s.SortOrder ?? 0),
+  }
+}
+
+export async function loadServiceCategories(): Promise<ServiceCategory[]> {
+  const rows = await api<Parameters<typeof mapServiceCategory>[0][]>('/api/servicecatalog/categories')
+  return rows.map(mapServiceCategory).filter((c) => c.code)
+}
+
+export async function createServiceCategory(label: string): Promise<ServiceCategory> {
+  const s = await api<Parameters<typeof mapServiceCategory>[0]>('/api/servicecatalog/categories', {
+    method: 'POST',
+    body: JSON.stringify({ label }),
+  })
+  return mapServiceCategory(s)
 }
 
 type CustomerApiRow = {
@@ -1172,7 +1405,7 @@ export async function createVehicleApi(
   km: string,
   complaint?: string,
   complaintCategory?: ComplaintCategory,
-  /** YYYY-MM-DD (TR takvim günü). Boşsa bugün. */
+  /** YYYY-MM-DD veya YYYY-MM-DDTHH:mm (TR yerel). Boşsa anlık saat. */
   openedAt?: string,
 ): Promise<Vehicle> {
   const res = await api<{ vehicleId: string; workOrderId: string }>('/api/vehicles', {
@@ -1212,6 +1445,9 @@ export type VehicleInfoPayload = {
   engineNo: string
   engineVolume: string
   km: string
+  /** YYYY-MM-DD veya YYYY-MM-DDTHH:mm (TR yerel). Boşsa mevcut saat korunur / anlık. */
+  openedAt?: string
+  workOrderId?: string
 }
 
 export async function updateVehicleApi(id: string, data: VehicleInfoPayload): Promise<void> {
@@ -1228,6 +1464,8 @@ export async function updateVehicleApi(id: string, data: VehicleInfoPayload): Pr
       engineNo: data.engineNo.trim() || null,
       engineVolume: data.engineVolume.trim() || null,
       mileage: data.km ? parseInt(data.km.replace(/\D/g, ''), 10) || null : null,
+      openedAt: data.openedAt || null,
+      workOrderId: data.workOrderId || null,
     }),
   })
 }
@@ -1516,7 +1754,12 @@ export async function addServiceApi(
 ): Promise<string> {
   const res = await api<{ id: string }>(`/api/workorders/${workOrderId}/services`, {
     method: 'POST',
-    body: JSON.stringify({ title: service.title, price: service.price, force }),
+    body: JSON.stringify({
+      title: service.title,
+      price: service.price,
+      serviceCatalogId: service.catalogId || null,
+      force,
+    }),
   })
   return res.id
 }
@@ -1622,7 +1865,7 @@ export async function openNewVisit(
   vehicleId: string,
   complaint?: string,
   complaintCategory?: ComplaintCategory,
-  /** YYYY-MM-DD (TR takvim günü). Boşsa bugün. */
+  /** YYYY-MM-DD veya YYYY-MM-DDTHH:mm (TR yerel). Boşsa anlık saat. */
   openedAt?: string,
 ): Promise<Vehicle> {
   const res = await api<{ vehicleId: string; workOrderId: string }>(
@@ -2063,6 +2306,10 @@ export type StockMovementDetail = {
   purchasePrice?: number | null
   supplierName?: string | null
   partName?: string | null
+  vehicleId?: string | null
+  stockProductId?: string | null
+  supplierId?: string | null
+  source?: string | null
 }
 
 export type AccountLedgerRow = {

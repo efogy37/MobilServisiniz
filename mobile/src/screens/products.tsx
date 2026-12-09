@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { Alert, Pressable, RefreshControl, ScrollView, Text, TextInput, View } from 'react-native'
 import { KeyboardAwareScrollView } from '@/components/keyboard-aware-scroll'
-import { Search, Plus, Package, ArrowLeft, Pencil, AlertTriangle, Trash2, Truck, BarChart3 } from 'lucide-react-native'
+import { Search, Plus, Package, ArrowLeft, Pencil, AlertTriangle, Trash2, Truck, BarChart3, Wrench } from 'lucide-react-native'
 import { cn } from '@/lib/utils'
 import {
   STOCK_CATEGORY_LABELS,
@@ -9,9 +9,15 @@ import {
   type StockProduct,
 } from '@/lib/types'
 import { TextField, SelectField } from '@/components/form-field'
-import { formatCurrency } from '@/lib/format'
+import { currencySymbol, formatCurrency } from '@/lib/format'
 import { colors, withAlpha } from '@/lib/theme'
 import { cardShadow } from '@/components/vehicle-card'
+import {
+  ServiceCatalogManage,
+  type ServiceCatalogInput,
+} from '@/screens/service-catalog-manage'
+import type { ServiceCatalogItem, ServiceCategory } from '@/lib/service-catalog'
+import { t } from '@/i18n'
 
 type Filter = 'all' | StockCategory
 
@@ -21,6 +27,8 @@ const categoryOptions = (Object.keys(STOCK_CATEGORY_LABELS) as StockCategory[]).
   (key) => ({ value: key, label: STOCK_CATEGORY_LABELS[key] }),
 )
 
+type StockPane = 'services' | 'products'
+
 export function Products({
   products,
   onAdd,
@@ -29,6 +37,13 @@ export function Products({
   onRefresh,
   onImportPurchase,
   onOpenReports,
+  catalog = [],
+  categories = [],
+  onAddCatalog,
+  onUpdateCatalog,
+  onDeleteCatalog,
+  onAddCategory,
+  allowStock = true,
 }: {
   products: StockProduct[]
   onAdd: (p: Omit<StockProduct, 'id'>) => void | Promise<void>
@@ -37,7 +52,16 @@ export function Products({
   onRefresh?: () => Promise<void>
   onImportPurchase?: () => void
   onOpenReports?: () => void
+  catalog?: ServiceCatalogItem[]
+  onAddCatalog?: (data: ServiceCatalogInput) => void | Promise<void>
+  onUpdateCatalog?: (id: string, data: ServiceCatalogInput) => void | Promise<void>
+  onDeleteCatalog?: (id: string) => void | Promise<void>
+  categories?: ServiceCategory[]
+  onAddCategory?: (label: string) => Promise<ServiceCategory>
+  allowStock?: boolean
 }) {
+  const [pane, setPane] = useState<StockPane>(allowStock ? 'products' : 'services')
+  const [svcEditing, setSvcEditing] = useState(false)
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<Filter>('all')
   const [editing, setEditing] = useState<StockProduct | 'new' | null>(null)
@@ -70,7 +94,7 @@ export function Products({
   }
 
   const filters: { key: Filter; label: string }[] = [
-    { key: 'all', label: 'Tümü' },
+    { key: 'all', label: t('common.all') },
     ...categoryOptions.map((o) => ({ key: o.value as Filter, label: o.label })),
   ]
 
@@ -99,15 +123,37 @@ export function Products({
     )
   }
 
+  const showTabs = allowStock && !svcEditing
+  const servicesPane = !allowStock || pane === 'services'
+
+  if (servicesPane && onAddCatalog && onUpdateCatalog && onDeleteCatalog) {
+    return (
+      <View className="flex-1">
+        {showTabs ? <StockPaneTabs pane={pane} onChange={setPane} /> : null}
+        <ServiceCatalogManage
+          items={catalog}
+          categories={categories}
+          onAdd={onAddCatalog}
+          onUpdate={onUpdateCatalog}
+          onDelete={onDeleteCatalog}
+          onAddCategory={onAddCategory}
+          onRefresh={onRefresh}
+          onEditingChange={setSvcEditing}
+        />
+      </View>
+    )
+  }
+
   return (
     <View className="flex-1">
+      {showTabs ? <StockPaneTabs pane={pane} onChange={setPane} /> : null}
       <View className="bg-background px-5 pb-3 pt-3">
         <View className="flex-row items-center justify-between gap-2">
           <Text className="flex-1 text-sm text-muted-foreground">
-            {products.length} ürün
+            {t('products.count', { n: products.length })}
             {lowCount > 0 ? (
               <Text className="font-semibold text-destructive">
-                {' '}· {lowCount} üründe stok az
+                {' '}· {t('products.lowStock', { n: lowCount })}
               </Text>
             ) : null}
           </Text>
@@ -117,7 +163,7 @@ export function Products({
               className="flex-row items-center gap-1.5 rounded-xl bg-secondary px-3 py-2"
             >
               <BarChart3 size={16} color={colors.secondaryForeground} />
-              <Text className="text-xs font-bold text-secondary-foreground">Raporlar</Text>
+              <Text className="text-xs font-bold text-secondary-foreground">{t('products.reports')}</Text>
             </Pressable>
           ) : null}
         </View>
@@ -127,7 +173,7 @@ export function Products({
           <TextInput
             value={query}
             onChangeText={setQuery}
-            placeholder="Ürün adı veya kodu ara"
+            placeholder={t('products.searchPlaceholder')}
             placeholderTextColor={withAlpha(colors.mutedForeground, 0.6)}
             className="h-14 flex-1 text-base font-medium text-foreground"
           />
@@ -169,7 +215,7 @@ export function Products({
             style={accentShadow}
           >
             <Plus size={22} color={colors.accentForeground} strokeWidth={2.4} />
-            <Text className="text-sm font-bold text-accent-foreground">Ürün Ekle</Text>
+            <Text className="text-sm font-bold text-accent-foreground">{t('products.addProduct')}</Text>
           </Pressable>
           {onImportPurchase ? (
             <Pressable
@@ -177,7 +223,7 @@ export function Products({
               className="h-14 flex-1 flex-row items-center justify-center gap-2 rounded-2xl bg-primary active:opacity-95"
             >
               <Truck size={20} color={colors.primaryForeground} strokeWidth={2.4} />
-              <Text className="text-sm font-bold text-primary-foreground">Dışarıdan Temin</Text>
+              <Text className="text-sm font-bold text-primary-foreground">{t('products.externalSupply')}</Text>
             </Pressable>
           ) : null}
         </View>
@@ -207,12 +253,8 @@ export function Products({
             <View className="h-16 w-16 items-center justify-center rounded-2xl bg-secondary">
               <Package size={32} color={colors.mutedForeground} />
             </View>
-            <Text className="mt-4 text-base font-bold text-foreground">
-              Ürün bulunamadı
-            </Text>
-            <Text className="mt-1 text-sm text-muted-foreground">
-              Aramanı değiştir veya yeni bir ürün ekle.
-            </Text>
+            <Text className="mt-4 text-base font-bold text-foreground">{t('products.empty')}</Text>
+            <Text className="mt-1 text-sm text-muted-foreground">{t('products.emptyHint')}</Text>
           </View>
         ) : (
           <View className="flex flex-col gap-3">
@@ -314,7 +356,7 @@ function ProductForm({
 
   async function handleSave() {
     if (name.trim().length < 2) {
-      setError('Lütfen ürün adını girin.')
+      setError(t('products.needName'))
       return
     }
     const priceNum = Number(price.replace(',', '.'))
@@ -382,7 +424,7 @@ function ProductForm({
           />
           <View className="flex-row gap-3">
             <TextField
-              label="Alış fiyatı (₺)"
+              label={`Alış fiyatı (${currencySymbol})`}
               value={purchasePrice}
               onChange={setPurchasePrice}
               placeholder="0"
@@ -390,7 +432,7 @@ function ProductForm({
               className="flex-1"
             />
             <TextField
-              label="Satış fiyatı (₺)"
+              label={`Satış fiyatı (${currencySymbol})`}
               value={price}
               onChange={setPrice}
               placeholder="0"
@@ -427,6 +469,59 @@ function ProductForm({
           </Pressable>
         </View>
       </KeyboardAwareScrollView>
+    </View>
+  )
+}
+
+function StockPaneTabs({
+  pane,
+  onChange,
+}: {
+  pane: StockPane
+  onChange: (next: StockPane) => void
+}) {
+  return (
+    <View className="flex-row gap-2 bg-background px-5 pt-3">
+      <Pressable
+        onPress={() => onChange('products')}
+        className={cn(
+          'h-11 flex-1 flex-row items-center justify-center gap-1.5 rounded-xl',
+          pane === 'products' ? 'bg-primary' : 'bg-secondary',
+        )}
+      >
+        <Package
+          size={16}
+          color={pane === 'products' ? colors.primaryForeground : colors.secondaryForeground}
+        />
+        <Text
+          className={cn(
+            'text-sm font-bold',
+            pane === 'products' ? 'text-primary-foreground' : 'text-secondary-foreground',
+          )}
+        >
+          {t('products.tabProducts')}
+        </Text>
+      </Pressable>
+      <Pressable
+        onPress={() => onChange('services')}
+        className={cn(
+          'h-11 flex-1 flex-row items-center justify-center gap-1.5 rounded-xl',
+          pane === 'services' ? 'bg-primary' : 'bg-secondary',
+        )}
+      >
+        <Wrench
+          size={16}
+          color={pane === 'services' ? colors.primaryForeground : colors.secondaryForeground}
+        />
+        <Text
+          className={cn(
+            'text-sm font-bold',
+            pane === 'services' ? 'text-primary-foreground' : 'text-secondary-foreground',
+          )}
+        >
+          {t('products.tabServices')}
+        </Text>
+      </Pressable>
     </View>
   )
 }

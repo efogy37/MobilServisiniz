@@ -32,6 +32,102 @@ public class DashboardViewModel
     public int Vehicles { get; set; }
     public int StaffCount { get; set; }
     public int LowStock { get; set; }
+
+    public decimal OpenReceivableTotal { get; set; }
+    public int OpenReceivableCount { get; set; }
+    public int OverdueReceivableCount { get; set; }
+    public int ActiveInShopCount { get; set; }
+    public int AppointmentsToday { get; set; }
+    public int AppointmentsWeek { get; set; }
+
+    public IReadOnlyList<DashboardWorkOrderRow> InShopRows { get; set; } = [];
+    public IReadOnlyList<DashboardWorkOrderRow> OverdueRows { get; set; } = [];
+    public IReadOnlyList<DashboardAppointmentRow> AppointmentRows { get; set; } = [];
+}
+
+public class DashboardWorkOrderRow
+{
+    public Guid WorkOrderId { get; set; }
+    public long OrderNo { get; set; }
+    public string Plate { get; set; } = "";
+    public string CustomerName { get; set; } = "";
+    public string? CustomerPhone { get; set; }
+    public string Status { get; set; } = "";
+    public decimal GrandTotal { get; set; }
+    public decimal PaidTotal { get; set; }
+    public decimal Remaining => Math.Round(GrandTotal - PaidTotal, 2);
+    public DateTime OpenedAt { get; set; }
+    public int DaysOpen { get; set; }
+}
+
+public class DashboardAppointmentRow
+{
+    public Guid Id { get; set; }
+    public DateTime ScheduledAt { get; set; }
+    public string Status { get; set; } = "";
+    public string CustomerName { get; set; } = "";
+    public string? CustomerPhone { get; set; }
+    public string? Plate { get; set; }
+    public string? Subject { get; set; }
+}
+
+public class ReceivableRow
+{
+    public Guid WorkOrderId { get; set; }
+    public long OrderNo { get; set; }
+    public string Plate { get; set; } = "";
+    public string CustomerName { get; set; } = "";
+    public string CustomerPhone { get; set; } = "";
+    public string Status { get; set; } = "";
+    public DateTime OpenedAt { get; set; }
+    public decimal GrandTotal { get; set; }
+    public decimal PaidTotal { get; set; }
+    public decimal Remaining => Math.Round(GrandTotal - PaidTotal, 2);
+    public DateTime? LastPaidAt { get; set; }
+    public int DaysOpen { get; set; }
+    public bool IsOverdue { get; set; }
+}
+
+public class ReceivablesIndexViewModel
+{
+    public string Tab { get; set; } = "open";
+    public string? Search { get; set; }
+    public DateTime? DateFrom { get; set; }
+    public DateTime? DateTo { get; set; }
+    public string Sort { get; set; } = "remaining";
+    public IReadOnlyList<ReceivableRow> Rows { get; set; } = [];
+    public decimal TotalRemaining { get; set; }
+    public decimal TotalGrand { get; set; }
+    public decimal TotalPaid { get; set; }
+    public int Count { get; set; }
+    public string? ShopIban { get; set; }
+    public string? ShopAccountHolder { get; set; }
+    public string? ShopBankName { get; set; }
+    public string ShopName { get; set; } = "";
+    public RecordWorkOrderPaymentViewModel Payment { get; set; } = new();
+}
+
+public class RecordWorkOrderPaymentViewModel
+{
+    public Guid WorkOrderId { get; set; }
+
+    [Required(ErrorMessage = "Tutar gerekli")]
+    [Range(0.01, double.MaxValue, ErrorMessage = "Tutar 0'dan büyük olmalı")]
+    [Display(Name = "Tutar (₺)")]
+    public decimal Amount { get; set; }
+
+    [Required]
+    [Display(Name = "Ödeme yöntemi")]
+    public string Method { get; set; } = "nakit";
+}
+
+public class WorkOrderPaymentHistoryItem
+{
+    public Guid Id { get; set; }
+    public decimal Amount { get; set; }
+    public string Method { get; set; } = "";
+    public DateTime PaidAt { get; set; }
+    public string? ReceivedByName { get; set; }
 }
 
 public class CustomerListItem

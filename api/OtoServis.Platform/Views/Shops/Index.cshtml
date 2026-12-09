@@ -6,7 +6,7 @@
 }
 <div class="d-flex flex-column flex-sm-row flex-wrap justify-content-between align-items-stretch align-items-sm-center gap-2 gap-sm-3 mb-4">
     <form method="get" class="d-flex gap-2 flex-grow-1 w-100" style="max-width:420px">
-        <input type="search" name="q" value="@q" class="form-control" placeholder="Ad, kod, şehir..." enterkeyhint="search" />
+        <input type="search" name="q" value="@q" class="form-control" placeholder="Ad, kod, şehir, sorumlu, telefon..." enterkeyhint="search" />
         <button type="submit" class="btn btn-outline-primary flex-shrink-0">Ara</button>
     </form>
     <a asp-action="Create" class="btn btn-mobile-block text-white fw-semibold" style="background:#2f4a86">+ Yeni Servis</a>
@@ -19,6 +19,8 @@
             <tr>
                 <th>Servis</th>
                 <th>Kod</th>
+                <th>Sorumlu</th>
+                <th>Telefon</th>
                 <th>Plan</th>
                 <th>Lisans</th>
                 <th>Kullanıcı</th>
@@ -29,7 +31,7 @@
             <tbody>
             @if (Model.Count == 0)
             {
-                <tr><td colspan="7" class="text-muted text-center py-4">Servis bulunamadı.</td></tr>
+                <tr><td colspan="9" class="text-muted text-center py-4">Servis bulunamadı.</td></tr>
             }
             else
             {
@@ -41,6 +43,8 @@
                             <div class="small text-muted">@(s.City ?? "-")</div>
                         </td>
                         <td data-label="Kod"><code>@s.TenantCode</code></td>
+                        <td data-label="Sorumlu">@(string.IsNullOrWhiteSpace(s.OwnerName) ? "—" : s.OwnerName)</td>
+                        <td data-label="Telefon">@(string.IsNullOrWhiteSpace(s.DisplayPhone) ? "—" : s.DisplayPhone)</td>
                         <td data-label="Plan">@s.PlanLabel</td>
                         <td data-label="Lisans">
                             <div>@LicenseHelper.TypeLabel(s.LicenseType)</div>

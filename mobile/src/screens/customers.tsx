@@ -11,19 +11,20 @@ import { KeyboardAwareScrollView } from '@/components/keyboard-aware-scroll'
 import { Search, Plus, Phone, MapPin, Users, ArrowLeft, Pencil, Truck, BarChart3 } from 'lucide-react-native'
 import type { Customer } from '@/lib/types'
 import { TextField, TextArea } from '@/components/form-field'
-import { formatCurrency } from '@/lib/format'
+import { currencySymbol, formatCurrency } from '@/lib/format'
 import { colors, withAlpha } from '@/lib/theme'
 import { cardShadow } from '@/components/vehicle-card'
 import { cn } from '@/lib/utils'
+import { t } from '@/i18n'
 
 type ContactFilter = 'all' | 'customers' | 'suppliers'
 
 const EMPTY_QUERY_LIMIT = 80
 
-const FILTER_OPTIONS: { key: ContactFilter; label: string }[] = [
-  { key: 'all', label: 'Tümü' },
-  { key: 'customers', label: 'Müşteriler' },
-  { key: 'suppliers', label: 'Tedarikçiler' },
+const FILTER_OPTIONS: { key: ContactFilter; labelKey: string }[] = [
+  { key: 'all', labelKey: 'common.all' },
+  { key: 'customers', labelKey: 'customers.filterCustomers' },
+  { key: 'suppliers', labelKey: 'customers.filterSuppliers' },
 ]
 
 export function Customers({
@@ -93,7 +94,7 @@ export function Customers({
       <View className="bg-background px-5 pb-3 pt-3">
         <View className="flex-row items-center justify-between">
           <Text className="text-sm text-muted-foreground">
-            Toplam {customers.length} müşteri kayıtlı
+            {t('customers.totalRegistered', { n: customers.length })}
           </Text>
           {allowSuppliers && onOpenReport ? (
             <Pressable
@@ -112,7 +113,7 @@ export function Customers({
           <TextInput
             value={query}
             onChangeText={setQuery}
-            placeholder="İsim veya telefon ara"
+            placeholder={t('customers.searchPlaceholder')}
             placeholderTextColor={withAlpha(colors.mutedForeground, 0.6)}
             className="h-14 flex-1 text-base font-medium text-foreground"
           />
@@ -136,7 +137,7 @@ export function Customers({
                     active ? 'text-primary' : 'text-muted-foreground',
                   )}
                 >
-                  {opt.label}
+                  {t(opt.labelKey)}
                 </Text>
               </Pressable>
             )
@@ -150,7 +151,7 @@ export function Customers({
         >
           <Plus size={24} color={colors.accentForeground} strokeWidth={2.4} />
           <Text className="text-base font-bold text-accent-foreground">
-            Yeni Cari Ekle
+            {t('customers.addAccount')}
           </Text>
         </Pressable>
       </View>
@@ -208,10 +209,8 @@ export function Customers({
             <View className="h-16 w-16 items-center justify-center rounded-2xl bg-secondary">
               <Users size={32} color={colors.mutedForeground} />
             </View>
-            <Text className="mt-4 text-base font-bold text-foreground">Müşteri bulunamadı</Text>
-            <Text className="mt-1 text-sm text-muted-foreground">
-              Aramanı değiştir veya yeni bir müşteri ekle.
-            </Text>
+            <Text className="mt-4 text-base font-bold text-foreground">{t('customers.empty')}</Text>
+            <Text className="mt-1 text-sm text-muted-foreground">{t('customers.emptyHint')}</Text>
           </View>
         }
         renderItem={({ item: c }) => (
@@ -231,7 +230,7 @@ export function Customers({
                 {c.isSupplier ? (
                   <View className="flex-row items-center gap-1 rounded-full bg-accent/15 px-2 py-0.5">
                     <Truck size={12} color={colors.accent} />
-                    <Text className="text-[11px] font-bold text-accent">Tedarikçi</Text>
+                    <Text className="text-[11px] font-bold text-accent">{t('customers.badgeSupplier')}</Text>
                   </View>
                 ) : null}
               </View>
@@ -327,7 +326,9 @@ export function CustomerForm({
 
   async function handleSave() {
     if (name.trim().length < 2) {
-      setError(isSupplier && !isCustomer ? 'Lütfen tedarikçi adını girin.' : 'Lütfen müşteri adını girin.')
+      setError(
+        isSupplier && !isCustomer ? t('customers.needNameSupplier') : t('customers.needNameCustomer'),
+      )
       return
     }
     if (phone.trim().length < 7) {
@@ -354,18 +355,18 @@ export function CustomerForm({
   }
 
   const title = initial
-    ? 'Cariyi Düzenle'
+    ? t('customers.editAccount')
     : role === 'supplier'
-      ? 'Yeni Tedarikçi'
+      ? t('customers.newSupplier')
       : role === 'both'
-        ? 'Yeni Cari'
-        : 'Yeni Müşteri'
+        ? t('customers.newAccount')
+        : t('customers.newCustomer')
 
   const saveLabel = initial
-    ? 'Değişiklikleri Kaydet'
+    ? t('common.save')
     : role === 'supplier'
-      ? 'Tedarikçiyi Kaydet'
-      : 'Kaydet'
+      ? t('customers.saveSupplier')
+      : t('common.save')
 
   return (
     <View className="flex-1">
@@ -396,9 +397,9 @@ export function CustomerForm({
               <View className="flex-row gap-1 rounded-2xl bg-secondary p-1">
                 {(
                   [
-                    { key: 'customer' as const, label: 'Müşteri' },
-                    { key: 'supplier' as const, label: 'Tedarikçi' },
-                    { key: 'both' as const, label: 'Her ikisi' },
+                    { key: 'customer' as const, label: t('customers.typeCustomer') },
+                    { key: 'supplier' as const, label: t('customers.typeSupplier') },
+                    { key: 'both' as const, label: t('customers.typeBoth') },
                   ] as const
                 ).map((opt) => {
                   const active = role === opt.key
@@ -428,7 +429,7 @@ export function CustomerForm({
           ) : null}
 
           <TextField
-            label={isSupplier && !isCustomer ? 'Tedarikçi Adı' : 'Ad Soyad'}
+            label={isSupplier && !isCustomer ? t('customers.supplierNameLabel') : t('customers.nameLabel')}
             value={name}
             onChange={setName}
             placeholder={isSupplier && !isCustomer ? 'Örn. ABC Oto Yedek Parça' : 'Örn. Ayşe Kaya'}
@@ -457,7 +458,7 @@ export function CustomerForm({
                 className="flex-1"
               />
               <TextField
-                label="Açılış Bakiyesi (₺)"
+                label={`Açılış Bakiyesi (${currencySymbol})`}
                 value={openingBalance}
                 onChange={setOpeningBalance}
                 inputMode="numeric"

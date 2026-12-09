@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   Image,
   KeyboardAvoidingView,
+  Linking,
   Platform,
   Pressable,
   ScrollView,
@@ -21,6 +22,13 @@ import {
   saveRememberedLogin,
   type AuthResult,
 } from '@/lib/api'
+import { t } from '@/i18n'
+
+const DEMO_CONTACT_URL = 'https://www.mobilservisiniz.com/#iletisim'
+
+function openDemoRequest() {
+  Linking.openURL(DEMO_CONTACT_URL).catch(() => {})
+}
 
 export function Login({
   onLogin,
@@ -53,11 +61,11 @@ export function Login({
 
     const id = identifier.trim()
     if (id.length < 3) {
-      setError('Telefon numarası veya kullanıcı adınızı girin.')
+      setError(t('login.needId'))
       return
     }
     if (password.length < 4) {
-      setError('Şifre en az 4 karakter olmalı.')
+      setError(t('login.needPassword'))
       return
     }
 
@@ -81,7 +89,7 @@ export function Login({
         await clearRememberedLogin()
       }
     } catch {
-      setError('Bir hata oluştu, lütfen tekrar deneyin.')
+      setError(t('common.error'))
     } finally {
       setLoading(false)
     }
@@ -98,20 +106,19 @@ export function Login({
               />
             </View>
             <Text className="mt-5 text-3xl font-extrabold tracking-tight text-primary-foreground">
-              MobilServisiniz
+              {t('brand')}
             </Text>
             <Text className="mt-2 text-sm text-primary-foreground/75">
-              Telefon veya kullanıcı adınız ile giriş yapın
+              {t('login.subtitle')}
             </Text>
           </View>
 
           <View className="mt-8 rounded-3xl bg-card p-5" style={cardBigShadow}>
             {licenseLocked ? (
               <View className="py-2">
-                <Text className="text-lg font-extrabold text-destructive">Süreniz doldu</Text>
+                <Text className="text-lg font-extrabold text-destructive">{t('login.licenseTitle')}</Text>
                 <Text className="mt-2 text-sm leading-5 text-muted-foreground">
-                  {error ||
-                    'Servis lisans süreniz dolmuştur. Yenileme için lütfen iletişime geçin.'}
+                  {error || t('login.licenseBody')}
                 </Text>
                 <Pressable
                   onPress={() => {
@@ -120,7 +127,7 @@ export function Login({
                   }}
                   className="mt-5 items-center rounded-xl bg-primary py-3.5"
                 >
-                  <Text className="font-bold text-primary-foreground">Tekrar dene</Text>
+                  <Text className="font-bold text-primary-foreground">{t('common.retry')}</Text>
                 </Pressable>
               </View>
             ) : null}
@@ -128,7 +135,7 @@ export function Login({
               <View className="flex flex-col gap-4">
                 <View>
                   <Text className="text-sm font-semibold text-muted-foreground">
-                    Telefon veya kullanıcı adı
+                    {t('login.identifier')}
                   </Text>
                   <View className="mt-1.5 flex-row items-center gap-3 rounded-xl border border-border bg-card px-4">
                     <User size={20} color={colors.mutedForeground} />
@@ -146,7 +153,7 @@ export function Login({
                 </View>
 
                 <View>
-                  <Text className="text-sm font-semibold text-muted-foreground">Şifre</Text>
+                  <Text className="text-sm font-semibold text-muted-foreground">{t('login.password')}</Text>
                   <View className="mt-1.5 flex-row items-center gap-3 rounded-xl border border-border bg-card px-4">
                     <Lock size={20} color={colors.mutedForeground} />
                     <TextInput
@@ -185,7 +192,7 @@ export function Login({
                       <Check size={14} color={colors.primaryForeground} strokeWidth={3} />
                     )}
                   </View>
-                  <Text className="text-sm font-semibold text-foreground">Beni hatırla</Text>
+                  <Text className="text-sm font-semibold text-foreground">{t('login.remember')}</Text>
                 </Pressable>
 
                 {error !== '' && (
@@ -206,13 +213,21 @@ export function Login({
                     <ActivityIndicator color={colors.accentForeground} />
                   ) : (
                     <Text className="text-base font-extrabold text-accent-foreground">
-                      Giriş Yap
+                      {t('login.submit')}
                     </Text>
                   )}
                 </Pressable>
 
+                <Pressable
+                  onPress={openDemoRequest}
+                  className="h-12 items-center justify-center rounded-xl bg-secondary active:opacity-90"
+                >
+                  <Text className="text-sm font-extrabold text-secondary-foreground">
+                    {t('login.demo')}
+                  </Text>
+                </Pressable>
                 <Text className="text-center text-xs leading-5 text-muted-foreground">
-                  Yeni hesap oluşturma yalnızca yönetici tarafından yapılır.
+                  {t('login.demoHint')}
                 </Text>
               </View>
             ) : null}

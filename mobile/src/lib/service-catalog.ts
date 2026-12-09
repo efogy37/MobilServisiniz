@@ -2,24 +2,21 @@
 // Araç detayında "İşlem Ekle" sırasında hızlı seçim için kullanılır.
 // SQL Server'daki `service_catalog` tablosuyla (db/sqlserver) aynı listedir.
 
-export type ServiceCatalogCategory =
-  | 'periyodik'
-  | 'motor'
-  | 'fren'
-  | 'suspansiyon'
-  | 'elektrik'
-  | 'klima'
-  | 'sanziman'
-  | 'lastik'
-  | 'kaporta'
+export type ServiceCatalogCategory = string
+
+export type ServiceCategory = {
+  code: string
+  label: string
+}
 
 export type ServiceCatalogItem = {
+  id?: string
   name: string
   price: number
   category: ServiceCatalogCategory
 }
 
-export const SERVICE_CATEGORY_LABELS: Record<ServiceCatalogCategory, string> = {
+export const SERVICE_CATEGORY_LABELS: Record<string, string> = {
   periyodik: 'Periyodik',
   motor: 'Motor',
   fren: 'Fren',
@@ -29,6 +26,7 @@ export const SERVICE_CATEGORY_LABELS: Record<ServiceCatalogCategory, string> = {
   sanziman: 'Şanzıman',
   lastik: 'Lastik',
   kaporta: 'Kaporta',
+  genel: 'Genel',
 }
 
 export const serviceCatalog: ServiceCatalogItem[] = [

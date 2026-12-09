@@ -1,4 +1,5 @@
 import { Alert, Platform } from 'react-native'
+import { t } from '@/i18n'
 
 /** Ana ekrana eklenmiş / standalone PWA mı? */
 export function isStandalonePwa(): boolean {
@@ -25,9 +26,14 @@ function downloadBlob(content: BlobPart, filename: string, mime: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1500)
 }
 
+function ensureHtmlFilename(name: string) {
+  const base = name.replace(/\.(html?|pdf)$/i, '')
+  return `${base || 'belge'}.html`
+}
+
 async function shareHtmlFile(html: string, filename: string): Promise<boolean> {
   try {
-    const safeName = filename.toLowerCase().endsWith('.html') ? filename : `${filename}.html`
+    const safeName = ensureHtmlFilename(filename)
     const file = new File([html], safeName, { type: 'text/html' })
     if (!navigator.share || !navigator.canShare?.({ files: [file] })) return false
     await navigator.share({ files: [file], title: safeName })
@@ -39,20 +45,20 @@ async function shareHtmlFile(html: string, filename: string): Promise<boolean> {
 }
 
 /**
- * Web / PWA için iş emri-rapor önizleme.
- * Tarayıcı sekmesinde: yazdırma diyaloğu.
- * Ana ekrana ekli uygulamada: print çoğu cihazda açılmaz → Web Share veya indirme.
+ * Web / PWA: tablo HTML önizleme (göründüğü gibi).
+ * Tarayıcı: Yazdır → “PDF olarak kaydet”.
+ * PWA: HTML paylaş / indir.
  */
 export function openWebPrintPreview(html: string, opts?: { title?: string; filename?: string }) {
   if (typeof document === 'undefined') return
 
-  const title = opts?.title ?? 'Önizleme'
-  const filename = opts?.filename ?? 'belge.html'
+  const title = opts?.title ?? t('webPrint.preview')
+  const filename = ensureHtmlFilename(opts?.filename ?? t('webPrint.defaultFilename'))
   const frameId = 'ms-print-frame'
   document.getElementById(frameId)?.remove()
 
   const standalone = isStandalonePwa()
-  const primaryLabel = standalone ? 'Paylaş / İndir' : 'PDF / Yazdır'
+  const primaryLabel = standalone ? t('webPrint.shareDownload') : t('webPrint.pdfPrint')
 
   const frame = document.createElement('iframe')
   frame.id = frameId
@@ -65,7 +71,7 @@ export function openWebPrintPreview(html: string, opts?: { title?: string; filen
   const win = frame.contentWindow
   if (!doc || !win) {
     frame.remove()
-    Alert.alert(title, 'Önizleme açılamadı.')
+    Alert.alert(title, t('webPrint.previewFailed'))
     return
   }
 
@@ -73,7 +79,7 @@ export function openWebPrintPreview(html: string, opts?: { title?: string; filen
     '</body>',
     `<div class="noprint" style="position:sticky;bottom:0;display:flex;gap:8px;padding:12px 16px calc(12px + env(safe-area-inset-bottom, 0px));background:#fff;border-top:1px solid #e5e7eb;z-index:2;">
       <button id="ms-print" type="button" style="flex:1;height:48px;border:0;border-radius:12px;background:#2f4a86;color:#fff;font-weight:700;font-size:16px;">${primaryLabel}</button>
-      <button id="ms-close" type="button" style="flex:1;height:48px;border:0;border-radius:12px;background:#e8eaef;color:#2b3244;font-weight:700;font-size:16px;">Kapat</button>
+      <button id="ms-close" type="button" style="flex:1;height:48px;border:0;border-radius:12px;background:#e8eaef;color:#2b3244;font-weight:700;font-size:16px;">${t('common.close')}</button>
     </div>
     <style>@media print { .noprint { display: none !important; } }</style>
     </body>`,
@@ -81,23 +87,18 @@ export function openWebPrintPreview(html: string, opts?: { title?: string; filen
 
   const runPrimary = async () => {
     if (standalone) {
-      // Ana ekran PWA: iframe/window.print çoğu telefonda diyalog açmaz.
       const shared = await shareHtmlFile(html, filename)
       if (shared) return
-      downloadBlob(html, filename.toLowerCase().endsWith('.html') ? filename : `${filename}.html`, 'text/html;charset=utf-8')
-      Alert.alert(
-        'Dosya indirildi',
-        'Bu uygulama modunda yazdırma penceresi açılmıyor. İndirilen dosyayı açıp yazdırabilir veya paylaşabilirsiniz.',
-      )
+      downloadBlob(html, filename, 'text/html;charset=utf-8')
+      Alert.alert(t('webPrint.downloadedTitle'), t('webPrint.downloadedBody'))
       return
     }
 
-    // Normal tarayıcı: yazdır (PDF olarak kaydet seçeneği çıkar)
     try {
       win.focus()
       win.print()
     } catch {
-      downloadBlob(html, filename.toLowerCase().endsWith('.html') ? filename : `${filename}.html`, 'text/html;charset=utf-8')
+      downloadBlob(html, filename, 'text/html;charset=utf-8')
     }
   }
 

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Alert,
@@ -27,21 +27,31 @@ import {
 } from 'lucide-react-native'
 import { cn } from '@/lib/utils'
 import type { ComplaintCategory, Customer, Vehicle } from '@/lib/types'
-import {
-  COMPLAINT_CATEGORY_LABELS,
-  COMPLAINT_CATEGORY_ORDER,
-} from '@/lib/types'
+import { COMPLAINT_CATEGORY_ORDER } from '@/lib/types'
 import { scanRuhsat } from '@/lib/ai-scan'
 import { getCachedEntitlements } from '@/lib/api'
 import { TextField, TextArea, SelectField } from '@/components/form-field'
-import { ArrivalDateField, turkeyTodayIso } from '@/components/arrival-date-field'
+import {
+  ArrivalDateField,
+  openedAtIfChanged,
+  turkeyNowIso,
+} from '@/components/arrival-date-field'
 import { KeyboardAwareScrollView } from '@/components/keyboard-aware-scroll'
 import { colors, withAlpha } from '@/lib/theme'
 import { PlateConflictError } from '@/lib/api'
+import { complaintCategoryLabel, t } from '@/i18n'
 
 type Step = 0 | 1 | 2 | 3
 type IconType = typeof User
-const stepTitles = ['Ruhsat', 'Araç', 'Müşteri', 'Şikayet']
+
+function stepTitles(): string[] {
+  return [
+    t('newVehicle.stepLicense'),
+    t('newVehicle.stepVehicle'),
+    t('newVehicle.stepCustomer'),
+    t('newVehicle.stepComplaint'),
+  ]
+}
 
 function uid() {
   return Math.random().toString(36).slice(2, 10)
@@ -89,13 +99,14 @@ export function NewVehicleFlow({
 
   const [complaint, setComplaint] = useState('')
   const [complaintCategory, setComplaintCategory] = useState<ComplaintCategory>('diger')
-  const [arrivalDate, setArrivalDate] = useState(turkeyTodayIso)
+  const [arrivalDate, setArrivalDate] = useState(turkeyNowIso)
+  const initialArrivalRef = useRef(arrivalDate)
 
   async function pickImage(source: 'camera' | 'gallery') {
     if (source === 'camera') {
       const perm = await ImagePicker.requestCameraPermissionsAsync()
       if (!perm.granted) {
-        Alert.alert('Kamera izni gerekli', 'Ruhsatı çekmek için kamera iznini verin.')
+        Alert.alert(t('alerts.cameraPermTitle'), t('alerts.cameraPermBody'))
         return null
       }
       return ImagePicker.launchCameraAsync({
@@ -110,7 +121,7 @@ export function NewVehicleFlow({
     // BlueStacks / emülatörde izin reddedilse bile picker'ı açmayı deneriz.
     const perm = await ImagePicker.requestMediaLibraryPermissionsAsync()
     if (!perm.granted && Platform.OS === 'ios') {
-      Alert.alert('Galeri izni gerekli', 'Ruhsat fotoğrafını seçmek için galeri iznini verin.')
+      Alert.alert(t('alerts.galleryPermTitle'), t('alerts.galleryPermBody'))
       return null
     }
 
@@ -140,24 +151,18 @@ export function NewVehicleFlow({
       const result = await pickImage(source)
       if (!result || result.canceled) {
         if (source === 'gallery') {
-          Alert.alert(
-            'Galeri',
-            'Fotoğraf seçilmedi.\n\nBlueStacks kullanıyorsanız:\n1) PC’deki ruhsat fotoğrafını BlueStacks Media Manager’a sürükleyin\n2) Sonra uygulamada tekrar Galeriden Seç’e basın',
-          )
+          Alert.alert(t('newVehicle.galleryTitle'), t('alerts.galleryBluestacks'))
         }
         return
       }
       const asset = result.assets?.[0]
       if (!asset?.base64) {
-        Alert.alert(
-          'Hata',
-          'Fotoğraf okunamadı. BlueStacks’te önce fotoğrafı Media Manager’a ekleyip Galeri’den seçin.',
-        )
+        Alert.alert(t('alerts.errorTitle'), t('alerts.galleryReadBluestacks'))
         return
       }
 
       if (getCachedEntitlements()?.features.aiRuhsat === false) {
-        Alert.alert('Paket özelliği', 'AI ruhsat okuma bu pakette yok.')
+        Alert.alert(t('alerts.packageFeature'), t('alerts.aiLicenseUnavailable'))
         return
       }
       setScanning(true)
@@ -175,15 +180,12 @@ export function NewVehicleFlow({
       setScanned(true)
 
       if (!data.plate && !data.brand && !data.model) {
-        Alert.alert(
-          'Bilgi okunamadı',
-          'Ruhsattan bilgi çıkarılamadı. Daha net bir fotoğraf çekin veya bilgileri elle düzeltin.',
-        )
+        Alert.alert(t('alerts.scanUnreadable'), t('alerts.scanUnreadableBody'))
       }
     } catch (e) {
       Alert.alert(
-        'Ruhsat okunamadı',
-        e instanceof Error ? e.message : 'Bilinmeyen bir hata oluştu. Manuel giriş yapabilirsiniz.',
+        t('alerts.licenseScanFailed'),
+        e instanceof Error ? e.message : t('alerts.unknownErrorManual'),
       )
     } finally {
       setScanning(false)
@@ -199,17 +201,17 @@ export function NewVehicleFlow({
 
   async function handleSave() {
     const missing: string[] = []
-    if (!plate) missing.push('Plaka')
-    if (!brand) missing.push('Marka')
-    if (!model) missing.push('Model')
+    if (!plate) missing.push(t('newVehicle.missingPlate'))
+    if (!brand) missing.push(t('newVehicle.missingBrand'))
+    if (!model) missing.push(t('newVehicle.missingModel'))
     if (customerMode === 'existing') {
-      if (!selectedCustomer) missing.push('Müşteri Seçimi')
+      if (!selectedCustomer) missing.push(t('newVehicle.missingCustomerPick'))
     } else {
-      if (!name) missing.push('Ad Soyad')
-      if (!phone) missing.push('Telefon')
+      if (!name) missing.push(t('newVehicle.missingName'))
+      if (!phone) missing.push(t('newVehicle.missingPhone'))
     }
     if (missing.length > 0) {
-      Alert.alert('Eksik bilgi', `Lütfen zorunlu alanları doldurun: ${missing.join(', ')}`)
+      Alert.alert(t('alerts.missingInfo'), t('alerts.fillRequired', { fields: missing.join(', ') }))
       return
     }
     const now = new Date().toISOString()
@@ -232,15 +234,15 @@ export function NewVehicleFlow({
       engineVolume,
       km,
       status: 'bekliyor',
-      // YYYY-MM-DD → createVehicleApi openedAt olarak gönderilir
-      createdAt: arrivalDate || now,
+      // TR datetime → createVehicleApi; değişmediyse ISO (Z) gider, API UtcNow kullanır
+      createdAt: openedAtIfChanged(arrivalDate, initialArrivalRef.current) ?? now,
       customer,
       complaints: complaint.trim()
         ? [
             {
               id: uid(),
               text: complaint.trim(),
-              createdAt: arrivalDate || now,
+              createdAt: openedAtIfChanged(arrivalDate, initialArrivalRef.current) ?? now,
               category: complaintCategory,
             },
           ]
@@ -255,12 +257,12 @@ export function NewVehicleFlow({
       if (e instanceof PlateConflictError && e.resolvedCustomerId) {
         const newCustomerId = e.resolvedCustomerId
         Alert.alert(
-          'Plaka zaten kayıtlı',
-          `Bu plaka zaten ${e.conflict.customerName} adlı müşteriye kayıtlı. Bu aracı yeni müşteriye devretmek ister misiniz?`,
+          t('alerts.plateConflict'),
+          t('alerts.plateConflictBody', { name: e.conflict.customerName }),
           [
-            { text: 'Vazgeç', style: 'cancel' },
+            { text: t('common.cancel'), style: 'cancel' },
             {
-              text: 'Devret',
+              text: t('common.transferred'),
               style: 'destructive',
               onPress: () =>
                 onTransferConflict(
@@ -282,11 +284,11 @@ export function NewVehicleFlow({
 
   function handleNextVehicle() {
     const missing: string[] = []
-    if (!plate) missing.push('Plaka')
-    if (!brand) missing.push('Marka')
-    if (!model) missing.push('Model')
+    if (!plate) missing.push(t('newVehicle.missingPlate'))
+    if (!brand) missing.push(t('newVehicle.missingBrand'))
+    if (!model) missing.push(t('newVehicle.missingModel'))
     if (missing.length > 0) {
-      Alert.alert('Eksik bilgi', `Lütfen zorunlu alanları doldurun: ${missing.join(', ')}`)
+      Alert.alert(t('alerts.missingInfo'), t('alerts.fillRequired', { fields: missing.join(', ') }))
       return
     }
     setStep(2)
@@ -295,17 +297,17 @@ export function NewVehicleFlow({
   function handleNextCustomer() {
     if (customerMode === 'existing') {
       if (!selectedCustomer) {
-        Alert.alert('Eksik bilgi', 'Lütfen devam etmeden önce bir müşteri seçin.')
+        Alert.alert(t('alerts.missingInfo'), t('alerts.selectCustomerFirst'))
         return
       }
       setStep(3)
       return
     }
     const missing: string[] = []
-    if (!name) missing.push('Ad Soyad')
-    if (!phone) missing.push('Telefon')
+    if (!name) missing.push(t('newVehicle.missingName'))
+    if (!phone) missing.push(t('newVehicle.missingPhone'))
     if (missing.length > 0) {
-      Alert.alert('Eksik bilgi', `Lütfen zorunlu alanları doldurun: ${missing.join(', ')}`)
+      Alert.alert(t('alerts.missingInfo'), t('alerts.fillRequired', { fields: missing.join(', ') }))
       return
     }
     setStep(3)
@@ -324,16 +326,16 @@ export function NewVehicleFlow({
         ) : null}
         <View className="flex-1">
           <Text className="text-xs font-semibold text-muted-foreground">
-            Adım {step + 1} / 4
+            {t('newVehicle.stepOf', { n: step + 1 })}
           </Text>
           <Text className="text-lg font-extrabold text-foreground">
-            {stepTitles[step]}
+            {stepTitles()[step]}
           </Text>
         </View>
       </View>
 
       <View className="flex-row gap-1.5 px-5">
-        {stepTitles.map((_, i) => (
+        {stepTitles().map((_, i) => (
           <View
             key={i}
             className={cn('h-1.5 flex-1 rounded-full', i <= step ? 'bg-accent' : 'bg-border')}
@@ -366,30 +368,28 @@ export function NewVehicleFlow({
             {scanned && (
               <View className="flex-row items-center gap-2 rounded-xl bg-chart-4/10 px-4 py-3">
                 <Sparkles size={16} color={colors.chart4} />
-                <Text className="flex-1 text-sm font-semibold text-chart-4">
-                  Bilgiler ruhsattan otomatik dolduruldu. Kontrol edip düzeltebilirsin.
-                </Text>
+                <Text className="flex-1 text-sm font-semibold text-chart-4">{t('newVehicle.autoFilled')}</Text>
               </View>
             )}
-            <TextField label="Plaka" value={plate} onChange={(v) => setPlate(v.toUpperCase())} placeholder="Örn: 34 ABC 123" required />
+            <TextField label={t('common.plate')} value={plate} onChange={(v) => setPlate(v.toUpperCase())} placeholder={t('newVehicle.plateEx')} required />
             <View className="flex-row gap-3">
-              <TextField label="Marka" value={brand} onChange={setBrand} placeholder="Örn: Toyota" className="flex-1" required />
-              <TextField label="Model" value={model} onChange={setModel} placeholder="Örn: Corolla" className="flex-1" required />
+              <TextField label={t('common.brand')} value={brand} onChange={setBrand} placeholder={t('newVehicle.brandEx')} className="flex-1" required />
+              <TextField label={t('common.model')} value={model} onChange={setModel} placeholder={t('newVehicle.modelEx')} className="flex-1" required />
             </View>
             <View className="flex-row gap-3">
-              <TextField label="Yıl" value={year} onChange={setYear} inputMode="numeric" placeholder="Örn: 2020" className="flex-1" />
-              <TextField label="Renk" value={color} onChange={setColor} placeholder="Örn: Beyaz" className="flex-1" />
+              <TextField label={t('common.year')} value={year} onChange={setYear} inputMode="numeric" placeholder={t('newVehicle.yearEx')} className="flex-1" />
+              <TextField label={t('common.color')} value={color} onChange={setColor} placeholder={t('newVehicle.colorEx')} className="flex-1" />
             </View>
             <View className="flex-row gap-3">
-              <TextField label="Yakıt" value={fuel} onChange={setFuel} placeholder="Örn: Dizel" className="flex-1" />
-              <TextField label="Kilometre" value={km} onChange={setKm} inputMode="numeric" placeholder="Örn: 120.000" className="flex-1" />
+              <TextField label={t('common.fuel')} value={fuel} onChange={setFuel} placeholder={t('newVehicle.fuelEx')} className="flex-1" />
+              <TextField label={t('common.km')} value={km} onChange={setKm} inputMode="numeric" placeholder={t('newVehicle.kmEx')} className="flex-1" />
             </View>
-            <TextField label="Şasi No" value={chassis} onChange={(v) => setChassis(v.toUpperCase())} placeholder="Örn: WVWZZZ..." />
+            <TextField label={t('common.chassis')} value={chassis} onChange={(v) => setChassis(v.toUpperCase())} placeholder={t('newVehicle.chassisEx')} />
             <View className="flex-row gap-3">
-              <TextField label="Motor No" value={engineNo} onChange={setEngineNo} placeholder="Örn: CXX..." className="flex-1" />
-              <TextField label="Motor Hacmi" value={engineVolume} onChange={setEngineVolume} placeholder="Örn: 1598 cm³" className="flex-1" />
+              <TextField label={t('common.engineNo')} value={engineNo} onChange={setEngineNo} placeholder={t('newVehicle.engineEx')} className="flex-1" />
+              <TextField label={t('common.engineVolume')} value={engineVolume} onChange={setEngineVolume} placeholder={t('newVehicle.volumeEx')} className="flex-1" />
             </View>
-            <StepButton muted={!canNextVehicle} onPress={handleNextVehicle} label="Devam Et" />
+            <StepButton muted={!canNextVehicle} onPress={handleNextVehicle} label={t('newVehicle.continueBtn')} />
           </View>
         )}
 
@@ -413,32 +413,27 @@ export function NewVehicleFlow({
 
         {step === 3 && (
           <View className="flex flex-col gap-4">
-            <IntroLine
-              icon={MessageSquareWarning}
-              text="Müşterinin belirttiği şikayet / istek"
-            />
+            <IntroLine icon={MessageSquareWarning} text={t('newVehicle.complaintIntro')} />
             <SelectField
-              label="Kategori"
+              label={t('common.category')}
               value={complaintCategory}
               onChange={(v) => setComplaintCategory(v as ComplaintCategory)}
               options={COMPLAINT_CATEGORY_ORDER.map((value) => ({
                 value,
-                label: COMPLAINT_CATEGORY_LABELS[value],
+                label: complaintCategoryLabel(value),
               }))}
             />
             <TextArea
-              label="Şikayet / İstek"
+              label={t('vehicleDetail.complaintRequest')}
               value={complaint}
               onChange={setComplaint}
               rows={5}
-              placeholder="Örn: Motordan ses geliyor, fren balataları ses yapıyor..."
+              placeholder={t('newVehicle.complaintPlaceholder')}
             />
             <ArrivalDateField value={arrivalDate} onChange={setArrivalDate} />
             <StepButton onPress={handleSave} variant="accent">
               <Check size={20} color={colors.accentForeground} />
-              <Text className="text-base font-extrabold text-accent-foreground">
-                Kaydı Tamamla
-              </Text>
+              <Text className="text-base font-extrabold text-accent-foreground">{t('newVehicle.completeRecord')}</Text>
             </StepButton>
           </View>
         )}
@@ -480,7 +475,7 @@ function ScanStep({
           <View className="items-center gap-3">
             <ActivityIndicator size="large" color={colors.primary} />
             <Text className="text-sm font-bold text-primary">
-              Yapay zeka ruhsatı okuyor...
+              {t('newVehicle.aiReading')}
             </Text>
           </View>
         ) : scanned ? (
@@ -488,7 +483,7 @@ function ScanStep({
             <View className="h-16 w-16 items-center justify-center rounded-full bg-chart-4/15">
               <Check size={36} color={colors.chart4} strokeWidth={2.5} />
             </View>
-            <Text className="text-base font-extrabold text-chart-4">Ruhsat Okundu</Text>
+            <Text className="text-base font-extrabold text-chart-4">{t('newVehicle.scanned')}</Text>
             <Text className="font-mono text-sm font-bold text-foreground">{plate}</Text>
             <Text className="text-sm text-muted-foreground">
               {brand} {model}
@@ -498,7 +493,7 @@ function ScanStep({
           <View className="items-center gap-2">
             <CarFront size={48} color={colors.mutedForeground} />
             <Text className="px-8 text-center text-sm font-medium text-muted-foreground">
-              Ruhsatın fotoğrafını çek, araç bilgileri otomatik dolsun
+              {t('newVehicle.scanHint')}
             </Text>
           </View>
         )}
@@ -511,14 +506,14 @@ function ScanStep({
               <>
                 <ActivityIndicator color={colors.accentForeground} />
                 <Text className="text-base font-extrabold text-accent-foreground">
-                  Okunuyor...
+                  {t('newVehicle.reading')}
                 </Text>
               </>
             ) : (
               <>
                 <Camera size={20} color={colors.accentForeground} />
                 <Text className="text-base font-extrabold text-accent-foreground">
-                  Ruhsat Fotoğrafı Çek
+                  {t('newVehicle.takePhoto')}
                 </Text>
               </>
             )}
@@ -534,13 +529,13 @@ function ScanStep({
           >
             <ImageIcon size={20} color={colors.foreground} />
             <Text className="text-base font-extrabold text-foreground">
-              Galeriden Seç
+              {t('newVehicle.pickGallery')}
             </Text>
           </Pressable>
 
           <View className="flex-row items-center gap-3 py-1">
             <View className="h-px flex-1 bg-border" />
-            <Text className="text-xs font-semibold text-muted-foreground">ya da</Text>
+            <Text className="text-xs font-semibold text-muted-foreground">{t('newVehicle.or')}</Text>
             <View className="h-px flex-1 bg-border" />
           </View>
 
@@ -554,22 +549,22 @@ function ScanStep({
           >
             <Keyboard size={20} color={colors.foreground} />
             <Text className="text-base font-extrabold text-foreground">
-              Fotoğrafsız Manuel Giriş
+              {t('newVehicle.manualEntry')}
             </Text>
           </Pressable>
           <Text className="text-center text-xs text-muted-foreground">
-            Ruhsat fotoğrafı yoksa bilgileri kendin yazabilirsin.
+            {t('newVehicle.manualHint')}
           </Text>
         </View>
       ) : (
         <View className="mt-6 w-full flex flex-col gap-3">
-          <StepButton onPress={onContinue} label="Bilgileri Kontrol Et" />
+          <StepButton onPress={onContinue} label={t('newVehicle.reviewInfo')} />
           <Pressable
             onPress={onScanCamera}
             className="h-12 items-center justify-center rounded-xl active:opacity-70"
           >
             <Text className="text-sm font-semibold text-muted-foreground">
-              Tekrar Çek
+              {t('newVehicle.retake')}
             </Text>
           </Pressable>
         </View>
@@ -623,19 +618,19 @@ function CustomerStep({
 
   return (
     <View className="flex flex-col gap-4">
-      <IntroLine icon={User} text="Aracı getiren müşteriyi seç veya ekle" />
+      <IntroLine icon={User} text={t('newVehicle.customerIntro')} />
 
       <View className="flex-row gap-2 rounded-2xl bg-secondary p-1.5">
         <ModeTab
           active={mode === 'existing'}
           icon={UserCheck}
-          label="Kayıtlı Müşteri"
+          label={t('newVehicle.customerExisting')}
           onPress={() => onModeChange('existing')}
         />
         <ModeTab
           active={mode === 'new'}
           icon={UserPlus}
-          label="Yeni Müşteri"
+          label={t('newVehicle.customerNew')}
           onPress={() => onModeChange('new')}
         />
       </View>
@@ -647,7 +642,7 @@ function CustomerStep({
             <TextInput
               value={query}
               onChangeText={setQuery}
-              placeholder="İsim veya telefon ara"
+              placeholder={t('newVehicle.searchNamePhone')}
               placeholderTextColor={withAlpha(colors.mutedForeground, 0.6)}
               className="h-14 flex-1 text-base font-medium text-foreground"
               autoCorrect={false}
@@ -669,7 +664,7 @@ function CustomerStep({
               </View>
               <View className="min-w-0 flex-1">
                 <Text className="text-xs font-bold uppercase tracking-wide text-primary">
-                  Seçili müşteri
+                  {t('newVehicle.selectedCustomer')}
                 </Text>
                 <Text className="font-bold text-foreground" numberOfLines={1}>
                   {selectedCustomer.name}
@@ -683,7 +678,7 @@ function CustomerStep({
           ) : null}
 
           <Text className="text-xs font-bold uppercase tracking-wide text-muted-foreground">
-            {filtered.length} müşteri
+            {t('newVehicle.customerCount', { n: filtered.length })}
             {query.trim() ? ` · “${query.trim()}”` : ''}
           </Text>
 
@@ -700,7 +695,7 @@ function CustomerStep({
               {filtered.length === 0 ? (
                 <View className="rounded-xl bg-secondary px-4 py-6">
                   <Text className="text-center text-sm font-medium text-muted-foreground">
-                    Müşteri bulunamadı. "Yeni Müşteri" ile ekleyebilirsin.
+                    {t('newVehicle.customerNotFound')}
                   </Text>
                 </View>
               ) : (
@@ -748,13 +743,13 @@ function CustomerStep({
         </>
       ) : (
         <>
-          <TextField label="Ad Soyad" value={name} onChange={onName} placeholder="Örn: Ahmet Yılmaz" required />
-          <TextField label="Telefon" value={phone} onChange={onPhone} inputMode="tel" placeholder="Örn: 0532 000 00 00" required />
-          <TextField label="Adres (isteğe bağlı)" value={address} onChange={onAddress} placeholder="Örn: İlçe, İl" />
+          <TextField label={t('common.name')} value={name} onChange={onName} placeholder={t('newVehicle.nameEx')} required />
+          <TextField label={t('common.phone')} value={phone} onChange={onPhone} inputMode="tel" placeholder={t('newVehicle.phoneEx')} required />
+          <TextField label={t('newVehicle.addressOptional')} value={address} onChange={onAddress} placeholder={t('newVehicle.addressEx')} />
         </>
       )}
 
-      <StepButton muted={!canNext} onPress={onNext} label="Devam Et" />
+      <StepButton muted={!canNext} onPress={onNext} label={t('newVehicle.continueBtn')} />
     </View>
   )
 }

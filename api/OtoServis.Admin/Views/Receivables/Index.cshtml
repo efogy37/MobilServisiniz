@@ -1,0 +1,335 @@
+@model ReceivablesIndexViewModel
+@{
+    ViewData["Title"] = "Tahsilatlar";
+    string StatusBadge(string status) => $"badge-status badge-{status}";
+    string StatusLabel(string status) => status switch
+    {
+        "bekliyor" => "Bekliyor",
+        "islemde" => "İşlemde",
+        "tamamlandi" => "Servis Tamamlandı",
+        "odeme_tamamlandi" => "Ödeme Tamamlandı",
+        "teslim_edildi" => "Teslim Edildi",
+        "iptal" => "İptal",
+        _ => status
+    };
+    string TabClass(string tab) => Model.Tab == tab ? "nav-link active" : "nav-link";
+
+    string BuildWhatsAppUrl(ReceivableRow row)
+    {
+        var digits = new string((row.CustomerPhone ?? "").Where(char.IsDigit).ToArray());
+        if (digits.StartsWith("0")) digits = "90" + digits[1..];
+        else if (digits.Length == 10) digits = "90" + digits;
+        var lines = new List<string>
+        {
+            $"Merhaba {row.CustomerName},",
+            $"{row.Plate} plakalı araç için kalan tutar: {row.Remaining:N2} ₺",
+            $"İş emri: #{row.OrderNo}",
+        };
+        var alici = !string.IsNullOrWhiteSpace(Model.ShopAccountHolder) ? Model.ShopAccountHolder : Model.ShopName;
+        if (!string.IsNullOrWhiteSpace(Model.ShopIban))
+        {
+            lines.Add("");
+            lines.Add("Havale / EFT");
+            if (!string.IsNullOrWhiteSpace(alici)) lines.Add($"Alıcı: {alici}");
+            lines.Add($"IBAN: {Model.ShopIban}");
+            if (!string.IsNullOrWhiteSpace(Model.ShopBankName)) lines.Add($"Banka: {Model.ShopBankName}");
+            lines.Add($"Ödenecek: {row.Remaining:N2} ₺");
+        }
+        var text = Uri.EscapeDataString(string.Join("\n", lines));
+        return string.IsNullOrWhiteSpace(digits) ? $"https://wa.me/?text={text}" : $"https://wa.me/{digits}?text={text}";
+    }
+}
+
+<div class="mb-4 d-flex flex-wrap justify-content-between align-items-start gap-2">
+    <div>
+        <h1 class="page-title">Tahsilatlar</h1>
+        <p class="text-muted mb-0">Açık alacakları takip edin, paneldan tahsilat kaydedin</p>
+    </div>
+</div>
+
+@if (TempData["Success"] is string okMsg)
+{
+    <div class="alert alert-success">@okMsg</div>
+}
+@if (TempData["Error"] is string errMsg)
+{
+    <div class="alert alert-danger">@errMsg</div>
+}
+
+<ul class="nav nav-pills gap-1 mb-3 flex-wrap">
+    <li class="nav-item"><a class="@TabClass("open")" asp-action="Index" asp-route-tab="open" asp-route-q="@Model.Search">Tümü açık</a></li>
+    <li class="nav-item"><a class="@TabClass("shop")" asp-action="Index" asp-route-tab="shop" asp-route-q="@Model.Search">Serviste</a></li>
+    <li class="nav-item"><a class="@TabClass("overdue")" asp-action="Index" asp-route-tab="overdue" asp-route-q="@Model.Search">Gecikmiş</a></li>
+    <li class="nav-item"><a class="@TabClass("today")" asp-action="Index" asp-route-tab="today" asp-route-q="@Model.Search">Bugün tahsil</a></li>
+    <li class="nav-item"><a class="@TabClass("appointments")" asp-action="Index" asp-route-tab="appointments" asp-route-q="@Model.Search">Randevulu (7g)</a></li>
+    <li class="nav-item"><a class="@TabClass("paid")" asp-action="Index" asp-route-tab="paid" asp-route-q="@Model.Search">Ödenenler</a></li>
+</ul>
+
+<form method="get" class="card-panel p-3 mb-3">
+    <input type="hidden" name="tab" value="@Model.Tab" />
+    <div class="row g-2 align-items-end">
+        <div class="col-md-3">
+            <label class="form-label small fw-semibold">Ara</label>
+            <input type="search" name="q" value="@Model.Search" class="form-control" placeholder="Plaka, müşteri, telefon…" />
+        </div>
+        <div class="col-md-2">
+            <label class="form-label small fw-semibold">Başlangıç</label>
+            <input type="date" name="from" value="@Model.DateFrom?.ToString("yyyy-MM-dd")" class="form-control" />
+        </div>
+        <div class="col-md-2">
+            <label class="form-label small fw-semibold">Bitiş</label>
+            <input type="date" name="to" value="@Model.DateTo?.ToString("yyyy-MM-dd")" class="form-control" />
+        </div>
+        <div class="col-md-2">
+            <label class="form-label small fw-semibold">Sırala</label>
+            <select name="sort" class="form-select">
+                @if (Model.Sort == "remaining")
+                {
+                    <option value="remaining" selected>Kalan tutar</option>
+                }
+                else
+                {
+                    <option value="remaining">Kalan tutar</option>
+                }
+                @if (Model.Sort == "oldest")
+                {
+                    <option value="oldest" selected>En eski açık</option>
+                }
+                else
+                {
+                    <option value="oldest">En eski açık</option>
+                }
+                @if (Model.Sort == "plate")
+                {
+                    <option value="plate" selected>Plaka</option>
+                }
+                else
+                {
+                    <option value="plate">Plaka</option>
+                }
+            </select>
+        </div>
+        <div class="col-md-2">
+            <button type="submit" class="btn btn-primary w-100" style="background:#2f4a86;border:0">Filtrele</button>
+        </div>
+    </div>
+</form>
+
+<div class="row g-3 mb-3">
+    <div class="col-md-4"><div class="stat-card"><div class="label">Kayıt</div><div class="value value-sm">@Model.Count</div></div></div>
+    <div class="col-md-4"><div class="stat-card"><div class="label">Toplam tutar</div><div class="value value-sm">@Model.TotalGrand.ToString("N2") ₺</div></div></div>
+    <div class="col-md-4"><div class="stat-card stat-card-accent"><div class="label">Kalan alacak</div><div class="value value-sm">@Model.TotalRemaining.ToString("N2") ₺</div></div></div>
+</div>
+
+<div class="card-panel overflow-hidden">
+    <div class="table-responsive">
+        <table class="table table-hover mb-0 align-middle receivables-table">
+            <thead class="table-light">
+                <tr>
+                    <th>No</th>
+                    <th>Plaka</th>
+                    <th>Müşteri</th>
+                    <th>Durum</th>
+                    <th>Geliş</th>
+                    <th class="text-end">Tutar</th>
+                    <th class="text-end">Ödenen</th>
+                    <th class="text-end">Kalan</th>
+                    <th>Son ödeme</th>
+                    <th class="text-end">Aksiyon</th>
+                </tr>
+            </thead>
+            <tbody>
+            @if (Model.Rows.Count == 0)
+            {
+                <tr><td colspan="10" class="text-center text-muted py-4">Kayıt bulunamadı.</td></tr>
+            }
+            @foreach (var row in Model.Rows)
+            {
+                <tr class="@(row.IsOverdue ? "row-overdue" : null)">
+                    <td class="fw-semibold">#@row.OrderNo</td>
+                    <td>@row.Plate</td>
+                    <td>
+                        <div class="fw-semibold">@row.CustomerName</div>
+                        <div class="text-muted small">@row.CustomerPhone</div>
+                    </td>
+                    <td><span class="@StatusBadge(row.Status)">@StatusLabel(row.Status)</span></td>
+                    <td class="text-muted small">
+                        @row.OpenedAt.ToLocalTime().ToString("dd.MM.yyyy")
+                        @if (row.DaysOpen > 0)
+                        {
+                            <div>@row.DaysOpen gün</div>
+                        }
+                    </td>
+                    <td class="text-end">@row.GrandTotal.ToString("N2")</td>
+                    <td class="text-end text-success">@row.PaidTotal.ToString("N2")</td>
+                    <td class="text-end fw-bold @(row.Remaining > 0 ? "text-warning" : "text-success")">@row.Remaining.ToString("N2")</td>
+                    <td class="text-muted small">@(row.LastPaidAt?.ToLocalTime().ToString("dd.MM.yyyy HH:mm") ?? "—")</td>
+                    <td class="text-end text-nowrap">
+                        @if (row.Remaining > 0.009m)
+                        {
+                            <button type="button"
+                                    class="btn btn-sm btn-primary me-1 btn-pay"
+                                    style="background:#2f4a86;border:0"
+                                    data-bs-toggle="modal"
+                                    data-bs-target="#payModal"
+                                    data-wo-id="@row.WorkOrderId"
+                                    data-order-no="@row.OrderNo"
+                                    data-plate="@row.Plate"
+                                    data-customer="@row.CustomerName"
+                                    data-remaining="@row.Remaining.ToString(System.Globalization.CultureInfo.InvariantCulture)">
+                                Tahsilat
+                            </button>
+                            <a class="btn btn-sm btn-outline-success me-1" href="@BuildWhatsAppUrl(row)" target="_blank" rel="noopener" title="WhatsApp hatırlat">WA</a>
+                        }
+                        <button type="button"
+                                class="btn btn-sm btn-outline-secondary btn-history"
+                                data-bs-toggle="modal"
+                                data-bs-target="#historyModal"
+                                data-wo-id="@row.WorkOrderId"
+                                data-plate="@row.Plate">
+                            Geçmiş
+                        </button>
+                    </td>
+                </tr>
+            }
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<div class="modal fade" id="payModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <form asp-action="RecordPayment" method="post" id="payForm">
+                @Html.AntiForgeryToken()
+                <input type="hidden" name="returnTab" value="@Model.Tab" />
+                <input type="hidden" name="returnQ" value="@Model.Search" />
+                <input type="hidden" name="WorkOrderId" id="payWoId" />
+                <div class="modal-header">
+                    <h5 class="modal-title">Tahsilat al</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Kapat"></button>
+                </div>
+                <div class="modal-body">
+                    <p class="mb-3" id="payMeta"></p>
+                    <div class="mb-3">
+                        <label class="form-label fw-semibold">Kalan</label>
+                        <div class="fs-5 fw-bold text-warning" id="payRemainingLabel">—</div>
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label fw-semibold" for="payAmount">Tutar (₺)</label>
+                        <input class="form-control" type="number" step="0.01" min="0.01" name="Amount" id="payAmount" required />
+                        <button type="button" class="btn btn-link btn-sm px-0" id="btnFillRemaining">Kalanı al</button>
+                    </div>
+                    <div class="mb-2">
+                        <label class="form-label fw-semibold" for="payMethod">Ödeme yöntemi</label>
+                        <select class="form-select" name="Method" id="payMethod">
+                            <option value="nakit">Nakit</option>
+                            <option value="kart">Kart</option>
+                            <option value="havale">Havale</option>
+                            <option value="diger">Diğer</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Vazgeç</button>
+                    <button type="submit" class="btn btn-primary" id="paySubmit" style="background:#2f4a86;border:0">Kaydet</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+<div class="modal fade" id="historyModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title">Ödeme geçmişi <span id="historyPlate" class="text-muted"></span></h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Kapat"></button>
+            </div>
+            <div class="modal-body">
+                <div id="historyLoading" class="text-muted">Yükleniyor…</div>
+                <div id="historyEmpty" class="text-muted d-none">Ödeme kaydı yok.</div>
+                <ul class="list-group list-group-flush d-none" id="historyList"></ul>
+            </div>
+        </div>
+    </div>
+</div>
+
+@section Scripts {
+<script>
+(() => {
+  const payModal = document.getElementById('payModal');
+  const amountInput = document.getElementById('payAmount');
+  const remainingLabel = document.getElementById('payRemainingLabel');
+  const payMeta = document.getElementById('payMeta');
+  const payWoId = document.getElementById('payWoId');
+  const payForm = document.getElementById('payForm');
+  const paySubmit = document.getElementById('paySubmit');
+  let currentRemaining = 0;
+
+  payModal?.addEventListener('show.bs.modal', (ev) => {
+    const btn = ev.relatedTarget;
+    if (!btn) return;
+    const remaining = Number(btn.getAttribute('data-remaining') || '0');
+    currentRemaining = remaining;
+    payWoId.value = btn.getAttribute('data-wo-id') || '';
+    payMeta.textContent = `#${btn.getAttribute('data-order-no')} · ${btn.getAttribute('data-plate')} · ${btn.getAttribute('data-customer')}`;
+    remainingLabel.textContent = remaining.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' ₺';
+    amountInput.value = remaining.toFixed(2);
+    amountInput.max = remaining.toFixed(2);
+    paySubmit.disabled = false;
+  });
+
+  document.getElementById('btnFillRemaining')?.addEventListener('click', () => {
+    amountInput.value = currentRemaining.toFixed(2);
+  });
+
+  payForm?.addEventListener('submit', (ev) => {
+    const amount = Number(amountInput.value || '0');
+    if (!(amount > 0) || amount > currentRemaining + 0.001) {
+      ev.preventDefault();
+      paySubmit.disabled = false;
+      alert('Tutar 0\'dan büyük olmalı ve kalanı aşmamalı.');
+      return;
+    }
+    paySubmit.disabled = true;
+  });
+
+  const historyModal = document.getElementById('historyModal');
+  const historyList = document.getElementById('historyList');
+  const historyLoading = document.getElementById('historyLoading');
+  const historyEmpty = document.getElementById('historyEmpty');
+  const historyPlate = document.getElementById('historyPlate');
+  const methodLabels = { nakit: 'Nakit', kart: 'Kart', havale: 'Havale', diger: 'Diğer' };
+
+  historyModal?.addEventListener('show.bs.modal', async (ev) => {
+    const btn = ev.relatedTarget;
+    if (!btn) return;
+    const id = btn.getAttribute('data-wo-id');
+    historyPlate.textContent = btn.getAttribute('data-plate') || '';
+    historyLoading.classList.remove('d-none');
+    historyEmpty.classList.add('d-none');
+    historyList.classList.add('d-none');
+    historyList.innerHTML = '';
+    try {
+      const res = await fetch(`/Receivables/Payments/${id}`);
+      const rows = await res.json();
+      historyLoading.classList.add('d-none');
+      if (!rows || rows.length === 0) {
+        historyEmpty.classList.remove('d-none');
+        return;
+      }
+      historyList.classList.remove('d-none');
+      for (const p of rows) {
+        const li = document.createElement('li');
+        li.className = 'list-group-item d-flex justify-content-between';
+        li.innerHTML = `<div><div class="fw-semibold">${Number(p.amount).toLocaleString('tr-TR', { minimumFractionDigits: 2 })} ₺ · ${methodLabels[p.method] || p.method}</div><div class="small text-muted">${p.paidAt}${p.receivedByName ? ' · ' + p.receivedByName : ''}</div></div>`;
+        historyList.appendChild(li);
+      }
+    } catch {
+      historyLoading.textContent = 'Geçmiş yüklenemedi.';
+    }
+  });
+})();
+</script>
+}

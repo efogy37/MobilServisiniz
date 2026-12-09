@@ -1,23 +1,10 @@
 // React Native (Hermes) ortamında Intl yerel verisi platforma göre değişebildiği
-// için Türkçe biçimlendirmeyi elle yapıyoruz; web ile birebir aynı çıktıyı verir.
+// için tarih biçimlendirmeyi elle yapıyoruz; locale i18n’den gelir.
 //
 // API tarihleri SQL SYSUTCDATETIME (UTC) ile gelir; JSON'da genelde Z/offset yoktur.
 // Bunları UTC kabul edip Türkiye saatinde (UTC+3, DST yok) gösteririz.
 
-const TR_MONTHS = [
-  'Ocak',
-  'Şubat',
-  'Mart',
-  'Nisan',
-  'Mayıs',
-  'Haziran',
-  'Temmuz',
-  'Ağustos',
-  'Eylül',
-  'Ekim',
-  'Kasım',
-  'Aralık',
-]
+import { isGerman, monthName, t } from '@/i18n'
 
 /** Türkiye sabit UTC+3 (2016'dan beri yaz saati yok). */
 const TURKEY_OFFSET_MS = 3 * 60 * 60 * 1000
@@ -27,8 +14,13 @@ function groupThousands(value: number): string {
   return String(rounded).replace(/\B(?=(\d{3})+(?!\d))/g, '.')
 }
 
+/** DE build → €, TR → ₺ (etiketlerde kullanmak için). */
+export const currencySymbol = isGerman ? '€' : '₺'
+
 export function formatCurrency(value: number): string {
-  return `₺${groupThousands(value)}`
+  const amount = groupThousands(value)
+  // DE: Almanca yazım (tutar + sembol). TR: ₺ önde.
+  return isGerman ? `${amount} €` : `₺${amount}`
 }
 
 function pad2(n: number): string {
@@ -69,7 +61,7 @@ export function formatTime(iso: string): string {
 export function formatDate(iso: string): string {
   const d = toTurkeyWallClock(iso)
   if (!d) return ''
-  return `${pad2(d.getUTCDate())} ${TR_MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`
+  return `${pad2(d.getUTCDate())} ${monthName(d.getUTCMonth())} ${d.getUTCFullYear()}`
 }
 
 /** Türkiye takvim günü: YYYY-MM-DD (gruplama için). */
@@ -92,14 +84,14 @@ export function formatDateTime(iso: string): string {
 export function formatVisitLabel(visitNumber?: number | null): string {
   const n = visitNumber != null ? Number(visitNumber) : 0
   if (!Number.isFinite(n) || n < 2) return ''
-  return `${Math.trunc(n)}. kez`
+  return t('visit.nth', { n: Math.trunc(n) })
 }
 
-/** Örn: "Bugün", "1 gündür bekliyor", "12 gündür bekliyor" */
+/** Örn: "Bugün" / "Heute", "1 gündür bekliyor" / "Wartet seit 1 Tag" */
 export function formatDaysWaiting(days?: number | null): string {
   const n = days != null ? Math.trunc(Number(days)) : NaN
   if (!Number.isFinite(n) || n < 0) return ''
-  if (n === 0) return 'Bugün'
-  if (n === 1) return '1 gündür bekliyor'
-  return `${n} gündür bekliyor`
+  if (n === 0) return t('waiting.today')
+  if (n === 1) return t('waiting.oneDay')
+  return t('waiting.nDays', { n })
 }

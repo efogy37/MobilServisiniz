@@ -6,6 +6,7 @@ import { TextField } from '@/components/form-field'
 import { cn } from '@/lib/utils'
 import { colors } from '@/lib/theme'
 import { formatCurrency } from '@/lib/format'
+import { t } from '@/i18n'
 import { listStockProducts, type MatchCandidate, type StockProductLite } from '@/lib/api'
 import {
   candidateReasonLabel,
@@ -89,14 +90,14 @@ export function StockMatchSheet({
     <AppSheet
       visible={visible}
       onClose={onClose}
-      title="Stok eşleştirme"
+      title={t('stockMatch.title')}
       subtitle={lineName}
     >
       {/* PDF kodu + üretici kodu */}
       <View className="rounded-2xl border border-border bg-secondary/40 p-3">
         <View className="flex-row items-center gap-2">
           <Tag size={14} color={colors.mutedForeground} />
-          <Text className="text-xs font-semibold text-muted-foreground">Faturadaki kod</Text>
+          <Text className="text-xs font-semibold text-muted-foreground">{t('stockMatch.invoiceCode')}</Text>
         </View>
         <Text className="mt-1 text-base font-extrabold text-foreground">
           {match.rawCode || '—'}
@@ -104,13 +105,13 @@ export function StockMatchSheet({
         </Text>
         <View className="mt-3">
           <TextField
-            label="Ürün kodu"
+            label={t('stockMatch.productCode')}
             value={match.manufacturerCode ?? ''}
             onChange={onManufacturerCodeChange}
-            placeholder="Örn. APS 14"
+            placeholder={t('stockMatch.productCodePh')}
           />
           <Text className="mt-1 text-[11px] text-muted-foreground">
-            Yeni ürün oluşturulursa stok kodu bu olur. Faturadaki orijinal kod ayrıca saklanır.
+            {t('stockMatch.manufacturerHint')}
           </Text>
         </View>
       </View>
@@ -134,9 +135,9 @@ export function StockMatchSheet({
             ) : null}
           </View>
           <View className="flex-1">
-            <Text className="text-sm font-bold text-foreground">Stoktan kullan (stok düşer)</Text>
+            <Text className="text-sm font-bold text-foreground">{t('stockMatch.consumeStock')}</Text>
             <Text className="text-[11px] text-muted-foreground">
-              Kapalıysa parça dışarıdan yazılır, stok miktarı değişmez; kod yine öğrenilir.
+              {t('stockMatch.consumeStockHint')}
             </Text>
           </View>
         </Pressable>
@@ -146,7 +147,7 @@ export function StockMatchSheet({
       {match.candidates.length > 0 && (
         <View className="mt-4">
           <Text className="mb-2 text-sm font-bold text-foreground">
-            {match.status === 'exact' ? 'Eşleşen ürün' : 'Olası eşleşmeler'}
+            {match.status === 'exact' ? t('stockMatch.matchedProduct') : t('stockMatch.possibleMatches')}
           </Text>
           <View className="gap-2">
             {match.candidates.map((c) => (
@@ -169,16 +170,16 @@ export function StockMatchSheet({
             className="h-12 flex-row items-center justify-center gap-2 rounded-xl border border-border bg-card"
           >
             <Search size={16} color={colors.secondaryForeground} />
-            <Text className="text-sm font-bold text-secondary-foreground">Stoktan başka ürün ara</Text>
+            <Text className="text-sm font-bold text-secondary-foreground">{t('stockMatch.searchOther')}</Text>
           </Pressable>
         ) : (
           <View>
             <View className="flex-row items-end gap-2">
               <TextField
-                label="Stokta ara"
+                label={t('stockMatch.searchStock')}
                 value={query}
                 onChange={setQuery}
-                placeholder="Ürün adı veya kodu"
+                placeholder={t('stockMatch.searchPh')}
                 className="flex-1"
               />
               <Pressable
@@ -194,7 +195,7 @@ export function StockMatchSheet({
             {searching ? (
               <ActivityIndicator className="mt-3" color={colors.primary} />
             ) : query.trim().length >= 2 && results.length === 0 ? (
-              <Text className="mt-3 text-xs text-muted-foreground">Sonuç yok.</Text>
+              <Text className="mt-3 text-xs text-muted-foreground">{t('stockMatch.noResults')}</Text>
             ) : (
               <View className="mt-2 gap-2">
                 {results.map((r) => (
@@ -212,7 +213,11 @@ export function StockMatchSheet({
                         {r.name}
                       </Text>
                       <Text className="text-xs text-muted-foreground">
-                        {r.code ? `${r.code} · ` : ''}Stok {r.quantity} · {formatCurrency(r.price)}
+                        {r.code ? `${r.code} · ` : ''}
+                        {t('stockMatch.stockQtyPrice', {
+                          qty: r.quantity,
+                          price: formatCurrency(r.price),
+                        })}
                       </Text>
                     </View>
                   </Pressable>
@@ -237,7 +242,7 @@ export function StockMatchSheet({
             )}
           >
             <PackagePlus size={16} color={colors.primary} />
-            <Text className="text-sm font-bold text-primary">Yeni stok ürünü olarak oluştur</Text>
+            <Text className="text-sm font-bold text-primary">{t('stockMatch.createNew')}</Text>
           </Pressable>
         ) : (
           <Pressable
@@ -251,7 +256,7 @@ export function StockMatchSheet({
             )}
           >
             <X size={16} color={colors.secondaryForeground} />
-            <Text className="text-sm font-bold text-secondary-foreground">Stokla ilişkilendirme</Text>
+            <Text className="text-sm font-bold text-secondary-foreground">{t('stockMatch.skipLink')}</Text>
           </Pressable>
         )}
       </View>
@@ -293,7 +298,8 @@ function CandidateRow({
         </Text>
         <Text className="text-xs text-muted-foreground">
           {c.code ? `${c.code} · ` : ''}
-          {candidateReasonLabel(c)} · Stok {c.quantity} · {formatCurrency(c.price)}
+          {candidateReasonLabel(c)} ·{' '}
+          {t('stockMatch.stockQtyPrice', { qty: c.quantity, price: formatCurrency(c.price) })}
         </Text>
       </View>
       {selected && <Check size={18} color={colors.primary} strokeWidth={2.5} />}
@@ -324,22 +330,22 @@ export function PdfCodeFields({
     <View className="mt-2">
       <View className="flex-row gap-2">
         <TextField
-          label="Ürün kodu"
+          label={t('stockMatch.productCode')}
           value={stockCode}
           onChange={onStockCode}
-          placeholder="Örn. APS 14"
+          placeholder={t('stockMatch.productCodePh')}
           className="flex-1"
         />
         <TextField
-          label="Tedarikçi kodu"
+          label={t('stockMatch.supplierCode')}
           value={rawCode}
           onChange={onRawCode}
-          placeholder="Örn. F-APS 14"
+          placeholder={t('stockMatch.supplierCodePh')}
           className="flex-1"
         />
       </View>
       <Text className="mt-1 text-[11px] text-muted-foreground">
-        Ürün kodu stok kaydıyla eşleşir (ön ekler soyulmuş). Tedarikçi kodu faturadaki orijinal koddur.
+        {t('stockMatch.codeFieldsHint')}
       </Text>
     </View>
   )
@@ -355,14 +361,14 @@ export function MatchBadge({
   mode?: 'import' | 'workorder'
 }) {
   const { label, tone } = matchBadge(match, mode)
-  const t = BADGE_TONE[tone]
+  const toneStyle = BADGE_TONE[tone]
   return (
     <Pressable
       onPress={onPress}
-      className={cn('mb-2 rounded-lg border px-2.5 py-1.5', t.wrap)}
+      className={cn('mb-2 rounded-lg border px-2.5 py-1.5', toneStyle.wrap)}
     >
-      <Text className={cn('text-xs font-bold', t.text)}>{label}</Text>
-      <Text className="mt-0.5 text-[10px] text-muted-foreground">Dokunarak değiştir</Text>
+      <Text className={cn('text-xs font-bold', toneStyle.text)}>{label}</Text>
+      <Text className="mt-0.5 text-[10px] text-muted-foreground">{t('stockMatch.tapToChange')}</Text>
     </Pressable>
   )
 }

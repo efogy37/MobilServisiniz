@@ -21,6 +21,7 @@ import { KeyboardAwareScrollView } from '@/components/keyboard-aware-scroll'
 import { formatCurrency } from '@/lib/format'
 import { colors } from '@/lib/theme'
 import { cardShadow } from '@/components/vehicle-card'
+import { t } from '@/i18n'
 import { MatchBadge, PdfCodeFields, StockMatchSheet } from '@/components/stock-match-sheet'
 import {
   applyPdfLineCodes,
@@ -99,7 +100,7 @@ export function SupplierImport({
         if (active) setSuppliers(rows)
       })
       .catch(() => {
-        if (active) setError('Tedarikçi listesi yüklenemedi.')
+        if (active) setError(t('supplierImport.listLoadFailed'))
       })
       .finally(() => {
         if (active) setLoadingSuppliers(false)
@@ -207,7 +208,7 @@ export function SupplierImport({
 
   async function pickAndScanPdf() {
     if (!supplierId) {
-      Alert.alert('Tedarikçi', 'Önce tedarikçi seçin.')
+      Alert.alert(t('common.supplier'), t('alerts.pickSupplier'))
       return
     }
     setError('')
@@ -224,7 +225,7 @@ export function SupplierImport({
       const base64 = await readUriAsBase64(asset.uri)
       const result = await scanInvoiceApi(base64, asset.mimeType ?? 'application/pdf')
       if (!result.lines.length) {
-        setError('PDF’den ürün satırı okunamadı.')
+        setError(t('supplierImport.noLinesPdf'))
         return
       }
       if (result.documentNo) setDocumentNo((prev) => prev || result.documentNo || '')
@@ -252,7 +253,7 @@ export function SupplierImport({
       setLines((prev) => (prev.some((p) => p.name.trim()) ? [...prev, ...matched] : matched))
       setStep('review')
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'PDF okunamadı.')
+      setError(e instanceof Error ? e.message : t('supplierImport.pdfFailed'))
     } finally {
       setScanning(false)
     }
@@ -287,15 +288,12 @@ export function SupplierImport({
     if (!supplierId) return
     const toSave = selectedLines.filter((l) => l.name.trim().length >= 2 && l.unitPrice >= 0)
     if (toSave.length === 0) {
-      Alert.alert('Satır yok', 'En az bir ürün adı ve fiyat girin.')
+      Alert.alert(t('supplierImport.noRows'), t('supplierImport.needRow'))
       return
     }
     const pending = toSave.filter((l) => l.match && !isDecided(l.match))
     if (pending.length > 0) {
-      Alert.alert(
-        'Eşleştirme bekliyor',
-        `${pending.length} satır için stok eşleştirme kararı verilmedi. Satıra dokunup mevcut ürünü seçin veya "yeni ürün" olarak onaylayın.`,
-      )
+      Alert.alert(t('supplierImport.matchWait'), t('supplierImport.matchWaitBody', { n: pending.length }))
       return
     }
     setSaving(true)
@@ -322,11 +320,15 @@ export function SupplierImport({
       )
       await onDone()
       Alert.alert(
-        'Alım kaydedildi',
-        `${res.createdCount} yeni, ${res.updatedCount} güncellenen ürün.\nCari alış: ${formatCurrency(res.totalPurchase)}`,
+        t('supplierImport.importOk'),
+        t('supplierImport.importOkBody', {
+          created: res.createdCount,
+          updated: res.updatedCount,
+          total: formatCurrency(res.totalPurchase),
+        }),
       )
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Kayıt başarısız.')
+      setError(e instanceof Error ? e.message : t('supplierImport.saveFailed'))
     } finally {
       setSaving(false)
     }
@@ -347,14 +349,14 @@ export function SupplierImport({
         </Pressable>
         <View className="flex-1">
           <Text className="text-xl font-extrabold tracking-tight text-foreground">
-            Dışarıdan Temin Et
+            {t('supplierImport.title')}
           </Text>
           <Text className="text-xs text-muted-foreground">
             {step === 'supplier'
-              ? '1/3 Tedarikçi seç'
+              ? t('supplierImport.step1')
               : step === 'pdf'
-                ? '2/3 PDF yükle'
-                : '3/3 Satırları kontrol et'}
+                ? t('supplierImport.step2')
+                : t('supplierImport.step3')}
           </Text>
         </View>
       </View>
@@ -366,14 +368,14 @@ export function SupplierImport({
           keyboardShouldPersistTaps="handled"
         >
           <Text className="mt-2 text-sm text-muted-foreground">
-            Alımı hangi tedarikçi carisine işleyeceğiz?
+            {t('supplierImport.pickSupplierHint')}
           </Text>
           {loadingSuppliers ? (
             <ActivityIndicator className="mt-10" color={colors.primary} />
           ) : suppliers.length === 0 ? (
             <View className="mt-8 rounded-2xl border border-border bg-card p-4">
               <Text className="text-sm text-muted-foreground">
-                Kayıtlı tedarikçi yok. Önce Müşteriler’den tedarikçi ekleyin.
+                {t('supplierImport.noSuppliers')}
               </Text>
             </View>
           ) : (
@@ -396,7 +398,7 @@ export function SupplierImport({
                     <View className="flex-1">
                       <Text className="text-base font-bold text-foreground">{s.name}</Text>
                       <Text className="text-xs text-muted-foreground">
-                        Bakiye: {formatCurrency(s.balance)}
+                        {t('supplierImport.balance', { amount: formatCurrency(s.balance) })}
                       </Text>
                     </View>
                     {active && <Check size={18} color={colors.primary} strokeWidth={2.5} />}
@@ -416,7 +418,7 @@ export function SupplierImport({
               !supplierId && 'opacity-40',
             )}
           >
-            <Text className="text-base font-extrabold text-primary-foreground">Devam</Text>
+            <Text className="text-base font-extrabold text-primary-foreground">{t('supplierImport.continue')}</Text>
           </Pressable>
         </ScrollView>
       )}
@@ -424,7 +426,7 @@ export function SupplierImport({
       {step === 'pdf' && (
         <View className="flex-1 px-5 pt-2">
           <View className="rounded-2xl border border-border bg-card p-4" style={cardShadow}>
-            <Text className="text-sm font-semibold text-muted-foreground">Tedarikçi</Text>
+            <Text className="text-sm font-semibold text-muted-foreground">{t('common.supplier')}</Text>
             <Text className="mt-1 text-base font-bold text-foreground">
               {selectedSupplier?.name ?? '—'}
             </Text>
@@ -440,17 +442,15 @@ export function SupplierImport({
             {scanning ? (
               <>
                 <ActivityIndicator color={colors.primary} />
-                <Text className="mt-3 text-sm font-semibold text-primary">PDF okunuyor…</Text>
+                <Text className="mt-3 text-sm font-semibold text-primary">{t('supplierImport.pdfReading')}</Text>
               </>
             ) : (
               <>
                 <View className="h-14 w-14 items-center justify-center rounded-2xl bg-primary/15">
                   <FileText size={28} color={colors.primary} />
                 </View>
-                <Text className="mt-3 text-lg font-extrabold text-foreground">PDF Yükle</Text>
-                <Text className="mt-1 text-center text-sm text-muted-foreground">
-                  Faturadan ürünleri otomatik okut
-                </Text>
+                <Text className="mt-3 text-lg font-extrabold text-foreground">{t('supplierImport.uploadPdf')}</Text>
+                <Text className="mt-1 text-center text-sm text-muted-foreground">{t('supplierImport.uploadPdfSub')}</Text>
               </>
             )}
           </Pressable>
@@ -464,10 +464,8 @@ export function SupplierImport({
             <View className="h-14 w-14 items-center justify-center rounded-2xl bg-secondary">
               <Keyboard size={28} color={colors.secondaryForeground} />
             </View>
-            <Text className="mt-3 text-lg font-extrabold text-foreground">Manuel satır ekle</Text>
-            <Text className="mt-1 text-center text-sm text-muted-foreground">
-              Ürünleri tek tek elle gir
-            </Text>
+            <Text className="mt-3 text-lg font-extrabold text-foreground">{t('supplierImport.manualRow')}</Text>
+            <Text className="mt-1 text-center text-sm text-muted-foreground">{t('supplierImport.manualRowSub')}</Text>
           </Pressable>
 
           {error ? (
@@ -485,18 +483,24 @@ export function SupplierImport({
           <View className="mt-1 rounded-2xl border border-border bg-card p-4" style={cardShadow}>
             <Text className="text-sm font-semibold text-foreground">{selectedSupplier?.name}</Text>
             <Text className="mt-1 text-xs text-muted-foreground">
-              {selectedLines.length} kalem · Alış toplamı {formatCurrency(totalPurchase)}
+              {t('supplierImport.linesSummary', {
+                n: selectedLines.length,
+                amount: formatCurrency(totalPurchase),
+              })}
             </Text>
             {(documentNo || documentDate) && (
               <Text className="mt-1 text-xs text-muted-foreground">
-                {[documentNo && `Evrak ${documentNo}`, documentDate].filter(Boolean).join(' · ')}
+                {[documentNo && t('supplierImport.invoiceDoc', { no: documentNo }), documentDate]
+                  .filter(Boolean)
+                  .join(' · ')}
               </Text>
             )}
             {scanInfo?.supplierName || scanInfo?.grandTotal ? (
               <Text className="mt-1 text-xs text-muted-foreground">
                 {[
-                  scanInfo.supplierName && `Fatura: ${scanInfo.supplierName}`,
-                  scanInfo.grandTotal != null && `Fatura toplamı ${formatCurrency(scanInfo.grandTotal)} (KDV dahil)`,
+                  scanInfo.supplierName && t('supplierImport.invoicePrefix', { name: scanInfo.supplierName }),
+                  scanInfo.grandTotal != null &&
+                    t('supplierImport.invoiceTotal', { amount: formatCurrency(scanInfo.grandTotal) }),
                 ]
                   .filter(Boolean)
                   .join(' · ')}
@@ -513,23 +517,23 @@ export function SupplierImport({
           {matching ? (
             <View className="mt-3 flex-row items-center gap-2 rounded-2xl border border-border bg-card px-4 py-3">
               <ActivityIndicator color={colors.primary} />
-              <Text className="text-sm font-semibold text-muted-foreground">Stokla eşleştiriliyor…</Text>
+              <Text className="text-sm font-semibold text-muted-foreground">{t('supplierImport.matchingStock')}</Text>
             </View>
           ) : undecidedLines.length > 0 ? (
             <View className="mt-3 rounded-2xl border border-amber-200 bg-amber-50 p-3">
               <Text className="text-sm font-bold text-amber-900">
-                {undecidedLines.length} satır stok eşleştirmesi bekliyor
+                {t('supplierImport.matchPending', { n: undecidedLines.length })}
               </Text>
-              <Text className="mt-1 text-xs text-amber-800">
-                Satırdaki rozete dokunup mevcut ürünü seçin. Stokta olmayanları toplu onaylayabilirsiniz.
-              </Text>
+              <Text className="mt-1 text-xs text-amber-800">{t('supplierImport.matchHint')}</Text>
               {undecidedLines.some((l) => l.match?.status !== 'multiple') && (
                 <Pressable
                   onPress={confirmAllUndecidedAsNew}
                   className="mt-3 h-11 items-center justify-center rounded-xl bg-amber-600"
                 >
                   <Text className="text-sm font-extrabold text-white">
-                    Eşleşmeyen {undecidedLines.filter((l) => l.match?.status !== 'multiple').length} satırı yeni stok olarak oluştur
+                    {t('supplierImport.bulkNewStock', {
+                      n: undecidedLines.filter((l) => l.match?.status !== 'multiple').length,
+                    })}
                   </Text>
                 </Pressable>
               )}
@@ -538,19 +542,19 @@ export function SupplierImport({
 
           <View className="mt-3 flex-row gap-2">
             <TextField
-              label="Evrak no (opsiyonel)"
+              label={t('supplierImport.docNoOptional')}
               value={documentNo}
               onChange={setDocumentNo}
-              placeholder="Örn. 2026994306523"
+              placeholder={t('supplierImport.invoiceNoPh')}
               className="flex-1"
             />
           </View>
           <View className="mt-2">
             <TextField
-              label="Evrak tarihi (opsiyonel)"
+              label={t('supplierImport.docDateOptional')}
               value={documentDate}
               onChange={setDocumentDate}
-              placeholder="GG.AA.YYYY"
+              placeholder={t('supplierImport.docDatePh')}
             />
           </View>
 
@@ -573,7 +577,7 @@ export function SupplierImport({
                       )}
                     </View>
                     <Text className="text-sm font-bold text-foreground">
-                      Satır {index + 1}
+                      {t('supplierImport.rowN', { n: index + 1 })}
                       {l.name.trim() ? ` · ${l.name.trim()}` : ''}
                     </Text>
                   </Pressable>
@@ -606,10 +610,10 @@ export function SupplierImport({
                   }}
                 />
                 <TextField
-                  label="Ürün adı"
+                  label={t('supplierImport.productName')}
                   value={l.name}
                   onChange={(v) => updateLine(l.id, { name: v })}
-                  placeholder="Parça / ürün adı"
+                  placeholder={t('supplierImport.productNamePh')}
                   required
                 />
                 {l.match ? (
@@ -627,7 +631,7 @@ export function SupplierImport({
                 <View className="mt-2 flex-row gap-2">
                   <View className="flex-1">
                     <TextField
-                      label="Miktar"
+                      label={t('supplierImport.qtyLabel')}
                       value={String(l.quantity)}
                       inputMode="numeric"
                       onChange={(v) =>
@@ -639,7 +643,7 @@ export function SupplierImport({
                   </View>
                   <View className="flex-1">
                     <TextField
-                      label="Alış"
+                      label={t('supplierImport.purchase')}
                       value={l.unitPrice ? String(l.unitPrice) : ''}
                       inputMode="numeric"
                       onChange={(v) => {
@@ -654,7 +658,7 @@ export function SupplierImport({
                   </View>
                   <View className="flex-1">
                     <TextField
-                      label="Satış"
+                      label={t('supplierImport.sale')}
                       value={l.salePrice ? String(l.salePrice) : ''}
                       inputMode="numeric"
                       onChange={(v) =>
@@ -666,7 +670,7 @@ export function SupplierImport({
                 </View>
                 <View className="mt-2">
                   <SelectField
-                    label="Kategori"
+                    label={t('supplierImport.categoryLabel')}
                     value={l.category}
                     options={categoryOptions}
                     onChange={(v) => updateLine(l.id, { category: v as StockCategory })}
@@ -681,7 +685,7 @@ export function SupplierImport({
             className="mt-3 h-12 flex-row items-center justify-center gap-2 rounded-xl border border-border bg-secondary"
           >
             <Plus size={18} color={colors.secondaryForeground} />
-            <Text className="text-sm font-bold text-secondary-foreground">Satır ekle</Text>
+            <Text className="text-sm font-bold text-secondary-foreground">{t('supplierImport.addRow')}</Text>
           </Pressable>
 
           {error ? (
@@ -710,14 +714,14 @@ export function SupplierImport({
             ) : (
               <Text className="text-base font-extrabold text-accent-foreground">
                 {undecidedLines.length > 0
-                  ? `Önce ${undecidedLines.length} satırı eşleştirin`
-                  : `Stoğa ve cariye kaydet · ${formatCurrency(totalPurchase)}`}
+                  ? t('supplierImport.matchFirst', { n: undecidedLines.length })
+                  : t('supplierImport.saveStock', { amount: formatCurrency(totalPurchase) })}
               </Text>
             )}
           </Pressable>
 
           <Pressable onPress={pickAndScanPdf} className="mt-3 h-12 items-center justify-center">
-            <Text className="text-sm font-semibold text-primary">PDF’den oku / ekle</Text>
+            <Text className="text-sm font-semibold text-primary">{t('supplierImport.pdfReadAdd')}</Text>
           </Pressable>
         </KeyboardAwareScrollView>
       )}

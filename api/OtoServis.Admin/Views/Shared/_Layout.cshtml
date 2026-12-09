@@ -3,6 +3,7 @@
     var shopName = User.Identity?.IsAuthenticated == true ? User.FindFirst("shop_name")?.Value : null;
     var shopRole = User.Identity?.IsAuthenticated == true ? User.FindFirst("shop_role")?.Value : null;
     var canSeeReports = shopRole == "admin" || shopRole == "usta";
+    var canSeeReceivables = canSeeReports;
 }
 <!DOCTYPE html>
 <html lang="tr">
@@ -26,6 +27,10 @@
             }
             <nav class="admin-nav py-2">
                 <a class="@(controller == "Dashboard" ? "active" : "")" asp-controller="Dashboard" asp-action="Index">📊 Dashboard</a>
+                @if (canSeeReceivables)
+                {
+                    <a class="@(controller == "Receivables" ? "active" : "")" asp-controller="Receivables" asp-action="Index">💳 Tahsilatlar</a>
+                }
                 @if (canSeeReports)
                 {
                     <a class="@(controller == "Reports" ? "active" : "")" asp-controller="Reports" asp-action="Index">📈 Raporlar</a>

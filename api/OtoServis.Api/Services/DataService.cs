@@ -1,3 +1,5 @@
+using System.Text;
+using System.Text.RegularExpressions;
 using Dapper;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Data.SqlClient;
@@ -279,8 +281,9 @@ public class DataService(
     private static string NormalizePlate(string plate) => plate.Trim().ToUpperInvariant().Replace(" ", "");
 
     /// <summary>
-    /// İstemciden gelen geliş tarihini UTC'ye çevirir (TR günü 12:00).
-    /// Gelecek ve 1 yıldan eski tarihler reddedilir. null → UtcNow.
+    /// İstemciden gelen geliş tarih-saatini UTC'ye çevirir (Unspecified = TR yerel).
+    /// Saat yoksa (00:00 date-only) o günün anlık TR saati kullanılır. null → UtcNow.
+    /// Gelecek ve 1 yıldan eski tarihler reddedilir; aynı gün gelecekteki saat UtcNow'a çekilir.
     /// </summary>
     private static DateTime ResolveOpenedAtUtc(DateTime? requested)
     {
@@ -288,12 +291,36 @@ public class DataService(
         if (requested is null) return now;
 
         var raw = requested.Value;
-        DateOnly day = raw.Kind switch
+        DateOnly day;
+        TimeOnly time;
+        DateTime utc;
+
+        switch (raw.Kind)
         {
-            DateTimeKind.Utc => DateOnly.FromDateTime(raw.AddHours(3)),
-            DateTimeKind.Local => DateOnly.FromDateTime(raw.ToUniversalTime().AddHours(3)),
-            _ => DateOnly.FromDateTime(raw), // Unspecified: TR takvim günü
-        };
+            case DateTimeKind.Utc:
+            {
+                utc = DateTime.SpecifyKind(raw, DateTimeKind.Utc);
+                var trUtc = utc.AddHours(3);
+                day = DateOnly.FromDateTime(trUtc);
+                time = TimeOnly.FromDateTime(trUtc);
+                break;
+            }
+            case DateTimeKind.Local:
+            {
+                utc = raw.ToUniversalTime();
+                var trLocal = utc.AddHours(3);
+                day = DateOnly.FromDateTime(trLocal);
+                time = TimeOnly.FromDateTime(trLocal);
+                break;
+            }
+            default:
+            {
+                day = DateOnly.FromDateTime(raw);
+                time = TimeOnly.FromDateTime(raw);
+                utc = DateTime.SpecifyKind(day.ToDateTime(time).AddHours(-3), DateTimeKind.Utc);
+                break;
+            }
+        }
 
         var todayTr = DateOnly.FromDateTime(now.AddHours(3));
         if (day > todayTr)
@@ -301,8 +328,15 @@ public class DataService(
         if (day < todayTr.AddDays(-365))
             throw new ArgumentException("Geliş tarihi en fazla 1 yıl geriye alınabilir.");
 
-        // TR 12:00 → UTC 09:00
-        return day.ToDateTime(new TimeOnly(12, 0)).AddHours(-3);
+        // Eski istemci: yalnızca gün (00:00) → o günün anlık TR saati
+        if (raw.Kind == DateTimeKind.Unspecified && time == TimeOnly.MinValue)
+        {
+            time = TimeOnly.FromDateTime(now.AddHours(3));
+            utc = DateTime.SpecifyKind(day.ToDateTime(time).AddHours(-3), DateTimeKind.Utc);
+        }
+
+        if (utc > now) utc = now;
+        return utc;
     }
 
     private static bool IsBackdatedOpenedAt(DateTime openedAtUtc)
@@ -544,6 +578,63 @@ public class DataService(
             if (raceConflict is not null)
                 throw new VehiclePlateConflictException(raceConflict);
             throw;
+        }
+
+        Guid? targetWoId = req.WorkOrderId;
+        if (targetWoId is null)
+        {
+            targetWoId = await conn.ExecuteScalarAsync<Guid?>(
+                @"SELECT TOP 1 id FROM dbo.work_orders
+                  WHERE shop_id=@shopId AND vehicle_id=@id
+                  ORDER BY opened_at DESC, order_no DESC",
+                new { shopId, id });
+        }
+
+        // Girilen km bu ziyaretin geliş km'si olarak iş emrine de yazılır (PDF / geçmiş).
+        if (targetWoId is not null)
+        {
+            await conn.ExecuteAsync(
+                @"UPDATE dbo.work_orders
+                  SET mileage_in=@mileage, updated_at=SYSUTCDATETIME()
+                  WHERE id=@targetWoId AND shop_id=@shopId AND vehicle_id=@id",
+                new { targetWoId, shopId, id, mileage });
+        }
+
+        if (req.OpenedAt is not null)
+        {
+            var newOpened = ResolveOpenedAtUtc(req.OpenedAt);
+            Guid? woId = targetWoId;
+            if (woId is not null)
+            {
+                var wo = await conn.QuerySingleOrDefaultAsync<dynamic>(
+                    @"SELECT opened_at AS OpenedAt, closed_at AS ClosedAt, started_at AS StartedAt
+                      FROM dbo.work_orders
+                      WHERE id=@woId AND shop_id=@shopId AND vehicle_id=@id",
+                    new { woId, shopId, id });
+                if (wo is null)
+                    throw new ArgumentException("Servis kaydı bu araca ait değil.");
+
+                DateTime currentOpened = wo.OpenedAt;
+                if (currentOpened.Kind == DateTimeKind.Unspecified)
+                    currentOpened = DateTime.SpecifyKind(currentOpened, DateTimeKind.Utc);
+
+                if (wo.ClosedAt is DateTime closed)
+                {
+                    if (closed.Kind == DateTimeKind.Unspecified)
+                        closed = DateTime.SpecifyKind(closed, DateTimeKind.Utc);
+                    if (newOpened > closed)
+                        throw new ArgumentException("Geliş tarihi teslim/kapanış tarihinden sonra olamaz.");
+                }
+
+                if (Math.Abs((currentOpened - newOpened).TotalSeconds) >= 1)
+                {
+                    await conn.ExecuteAsync(
+                        @"UPDATE dbo.work_orders
+                          SET opened_at=@newOpened, updated_at=SYSUTCDATETIME()
+                          WHERE id=@woId AND shop_id=@shopId",
+                        new { woId, shopId, newOpened });
+                }
+            }
         }
 
         await ActivityLogService.LogAsync(
@@ -977,7 +1068,7 @@ public class DataService(
                    v.chassis_no AS ChassisNo,
                    v.engine_no AS EngineNo,
                    v.engine_volume AS EngineVolume,
-                   CAST(v.mileage AS int) AS Mileage,
+                   CAST(COALESCE(wo.mileage_in, v.mileage) AS int) AS Mileage,
                    c.full_name AS CustomerName,
                    c.phone AS CustomerPhone,
                    c.customer_type AS CustomerType,
@@ -991,11 +1082,14 @@ public class DataService(
                    vn.VisitNumber AS VisitNumber
             FROM dbo.work_orders wo
             INNER JOIN (
-                SELECT vehicle_id, MAX(opened_at) AS max_opened
+                SELECT id,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY vehicle_id
+                           ORDER BY opened_at DESC, order_no DESC
+                       ) AS rn
                 FROM dbo.work_orders
                 WHERE shop_id = @shopId
-                GROUP BY vehicle_id
-            ) latest ON latest.vehicle_id = wo.vehicle_id AND latest.max_opened = wo.opened_at
+            ) latest ON latest.id = wo.id AND latest.rn = 1
             INNER JOIN (
                 SELECT id,
                        CAST(ROW_NUMBER() OVER (
@@ -1311,12 +1405,315 @@ public class DataService(
     {
         var shopId = tenant.RequireShopId();
         await using var conn = await tenant.OpenAsync();
+        await SeedDefaultServiceCategoriesAsync(conn, shopId);
+        var rows = await ListServiceCatalogAsync(conn, shopId);
+        if (rows.Count == 0)
+        {
+            await SeedDefaultServiceCatalogAsync(conn, shopId);
+            rows = await ListServiceCatalogAsync(conn, shopId);
+        }
+        return rows;
+    }
+
+    public async Task<IReadOnlyList<ServiceCategoryDto>> GetServiceCategoriesAsync()
+    {
+        var shopId = tenant.RequireShopId();
+        await using var conn = await tenant.OpenAsync();
+        await SeedDefaultServiceCategoriesAsync(conn, shopId);
+        return await ListServiceCategoriesAsync(conn, shopId);
+    }
+
+    public async Task<ServiceCategoryDto?> CreateServiceCategoryAsync(CreateServiceCategoryRequest req)
+    {
+        var shopId = tenant.RequireShopId();
+        var label = (req.Label ?? "").Trim();
+        if (label.Length < 2) return null;
+        if (label.Length > 50) label = label[..50];
+        await using var conn = await tenant.OpenAsync();
+        await SeedDefaultServiceCategoriesAsync(conn, shopId);
+
+        var dup = await conn.ExecuteScalarAsync<int>(
+            @"SELECT COUNT(1) FROM dbo.shop_service_categories
+              WHERE shop_id=@shopId AND is_active=1
+                AND LTRIM(RTRIM(label)) COLLATE Turkish_CI_AS = @label COLLATE Turkish_CI_AS",
+            new { shopId, label });
+        if (dup > 0) throw new ServiceCategoryConflictException();
+
+        var code = await AllocCategoryCodeAsync(conn, shopId, label);
+        var sort = await conn.ExecuteScalarAsync<int>(
+            "SELECT ISNULL(MAX(sort_order),0)+1 FROM dbo.shop_service_categories WHERE shop_id=@shopId",
+            new { shopId });
+        try
+        {
+            await conn.ExecuteAsync(
+                @"INSERT INTO dbo.shop_service_categories (shop_id, code, label, sort_order)
+                  VALUES (@shopId, @code, @label, @sort)",
+                new { shopId, code, label, sort });
+        }
+        catch (SqlException ex) when (IsUniqueViolation(ex))
+        {
+            throw new ServiceCategoryConflictException();
+        }
+        return new ServiceCategoryDto(code, label, sort);
+    }
+
+    public async Task<ServiceCatalogDto?> CreateServiceCatalogAsync(CreateServiceCatalogRequest req)
+    {
+        var shopId = tenant.RequireShopId();
+        var name = (req.Name ?? "").Trim();
+        if (name.Length < 2) return null;
+        var price = req.DefaultPrice < 0 ? 0 : req.DefaultPrice;
+        await using var conn = await tenant.OpenAsync();
+        await SeedDefaultServiceCategoriesAsync(conn, shopId);
+        var category = await ResolveServiceCategoryAsync(conn, shopId, req.Category);
+
+        var inactiveId = await conn.ExecuteScalarAsync<Guid?>(
+            @"SELECT TOP 1 id FROM dbo.service_catalog
+              WHERE shop_id=@shopId AND is_active=0
+                AND LTRIM(RTRIM(name)) COLLATE Turkish_CI_AS = @name COLLATE Turkish_CI_AS",
+            new { shopId, name });
+        if (inactiveId.HasValue)
+        {
+            await conn.ExecuteAsync(
+                @"UPDATE dbo.service_catalog
+                  SET name=@name, category=@category, default_price=@price, is_active=1,
+                      updated_at=SYSUTCDATETIME()
+                  WHERE id=@id AND shop_id=@shopId",
+                new { id = inactiveId.Value, shopId, name, category, price });
+            return await GetServiceCatalogByIdAsync(conn, inactiveId.Value, shopId);
+        }
+
+        var sort = await conn.ExecuteScalarAsync<int>(
+            "SELECT ISNULL(MAX(sort_order),0)+1 FROM dbo.service_catalog WHERE shop_id=@shopId",
+            new { shopId });
+        var id = Guid.NewGuid();
+        try
+        {
+            await conn.ExecuteAsync(
+                @"INSERT INTO dbo.service_catalog (id, shop_id, name, category, default_price, sort_order)
+                  VALUES (@id, @shopId, @name, @category, @price, @sort)",
+                new { id, shopId, name, category, price, sort });
+        }
+        catch (SqlException ex) when (IsUniqueViolation(ex))
+        {
+            throw new ServiceCatalogNameConflictException();
+        }
+        return await GetServiceCatalogByIdAsync(conn, id, shopId);
+    }
+
+    public async Task<ServiceCatalogDto?> UpdateServiceCatalogAsync(Guid id, UpdateServiceCatalogRequest req)
+    {
+        var shopId = tenant.RequireShopId();
+        var name = (req.Name ?? "").Trim();
+        if (name.Length < 2) return null;
+        var price = req.DefaultPrice < 0 ? 0 : req.DefaultPrice;
+        await using var conn = await tenant.OpenAsync();
+        await SeedDefaultServiceCategoriesAsync(conn, shopId);
+        var category = await ResolveServiceCategoryAsync(conn, shopId, req.Category);
+        int n;
+        try
+        {
+            n = await conn.ExecuteAsync(
+                @"UPDATE dbo.service_catalog
+                  SET name=@name, category=@category, default_price=@price, updated_at=SYSUTCDATETIME()
+                  WHERE id=@id AND shop_id=@shopId AND is_active=1",
+                new { id, shopId, name, category, price });
+        }
+        catch (SqlException ex) when (IsUniqueViolation(ex))
+        {
+            throw new ServiceCatalogNameConflictException();
+        }
+        if (n == 0) return null;
+        return await GetServiceCatalogByIdAsync(conn, id, shopId);
+    }
+
+    /// <summary>
+    /// Katalogdan kaldırır. Geçmiş iş emri satırlarının title/price değerine dokunmaz
+    /// (FK ON DELETE SET NULL; burada soft-delete ile id de korunur).
+    /// </summary>
+    public async Task<bool?> DeleteServiceCatalogAsync(Guid id)
+    {
+        var shopId = tenant.RequireShopId();
+        await using var conn = await tenant.OpenAsync();
+        var n = await conn.ExecuteAsync(
+            @"UPDATE dbo.service_catalog SET is_active=0, updated_at=SYSUTCDATETIME()
+              WHERE id=@id AND shop_id=@shopId AND is_active=1",
+            new { id, shopId });
+        return n == 0 ? null : true;
+    }
+
+    private static async Task<List<ServiceCatalogDto>> ListServiceCatalogAsync(SqlConnection conn, Guid shopId)
+    {
         var rows = await conn.QueryAsync<ServiceCatalogDto>(
             @"SELECT id AS Id, code AS Code, name AS Name, category AS Category,
                      default_price AS DefaultPrice, estimated_minutes AS EstimatedMinutes
-              FROM dbo.service_catalog WHERE shop_id = @shopId AND is_active = 1 ORDER BY sort_order",
+              FROM dbo.service_catalog WHERE shop_id = @shopId AND is_active = 1
+              ORDER BY sort_order, name",
             new { shopId });
-        return rows.ToList();
+        return rows.AsList();
+    }
+
+    private static Task<ServiceCatalogDto?> GetServiceCatalogByIdAsync(SqlConnection conn, Guid id, Guid shopId) =>
+        conn.QuerySingleOrDefaultAsync<ServiceCatalogDto>(
+            @"SELECT id AS Id, code AS Code, name AS Name, category AS Category,
+                     default_price AS DefaultPrice, estimated_minutes AS EstimatedMinutes
+              FROM dbo.service_catalog WHERE id=@id AND shop_id=@shopId AND is_active=1",
+            new { id, shopId });
+
+    private static async Task<List<ServiceCategoryDto>> ListServiceCategoriesAsync(SqlConnection conn, Guid shopId)
+    {
+        var rows = await conn.QueryAsync<ServiceCategoryDto>(
+            @"SELECT code AS Code, label AS Label, sort_order AS SortOrder
+              FROM dbo.shop_service_categories
+              WHERE shop_id=@shopId AND is_active=1
+              ORDER BY sort_order, label",
+            new { shopId });
+        return rows.AsList();
+    }
+
+    private static async Task SeedDefaultServiceCategoriesAsync(SqlConnection conn, Guid shopId)
+    {
+        var exists = await conn.ExecuteScalarAsync<int>(
+            "SELECT COUNT(1) FROM dbo.shop_service_categories WHERE shop_id=@shopId",
+            new { shopId });
+        if (exists > 0) return;
+        await conn.ExecuteAsync(
+            @"INSERT INTO dbo.shop_service_categories (shop_id, code, label, sort_order)
+              SELECT @shopId, code, label, sort_order FROM dbo.ref_service_categories",
+            new { shopId });
+    }
+
+    private static async Task<string> ResolveServiceCategoryAsync(SqlConnection conn, Guid shopId, string? category)
+    {
+        var code = (category ?? "genel").Trim().ToLowerInvariant();
+        if (code.Length == 0) code = "genel";
+        var ok = await conn.ExecuteScalarAsync<int>(
+            @"SELECT COUNT(1) FROM dbo.shop_service_categories
+              WHERE shop_id=@shopId AND code=@code AND is_active=1",
+            new { shopId, code });
+        if (ok > 0) return code;
+        var genel = await conn.ExecuteScalarAsync<int>(
+            @"SELECT COUNT(1) FROM dbo.shop_service_categories
+              WHERE shop_id=@shopId AND code=N'genel' AND is_active=1",
+            new { shopId });
+        return genel > 0 ? "genel" : code;
+    }
+
+    private static async Task<string> AllocCategoryCodeAsync(SqlConnection conn, Guid shopId, string label)
+    {
+        var slug = SlugCategory(label);
+        var code = slug;
+        var n = 2;
+        while (true)
+        {
+            var taken = await conn.ExecuteScalarAsync<int>(
+                "SELECT COUNT(1) FROM dbo.shop_service_categories WHERE shop_id=@shopId AND code=@code",
+                new { shopId, code });
+            if (taken == 0) return code;
+            var suffix = n.ToString();
+            code = slug.Length + suffix.Length <= 20 ? slug + suffix : slug[..Math.Max(1, 20 - suffix.Length)] + suffix;
+            n++;
+            if (n > 99) return Guid.NewGuid().ToString("N")[..8];
+        }
+    }
+
+    private static string SlugCategory(string label)
+    {
+        var map = new Dictionary<char, char>
+        {
+            ['ı'] = 'i', ['İ'] = 'i', ['I'] = 'i',
+            ['ş'] = 's', ['Ş'] = 's',
+            ['ğ'] = 'g', ['Ğ'] = 'g',
+            ['ü'] = 'u', ['Ü'] = 'u',
+            ['ö'] = 'o', ['Ö'] = 'o',
+            ['ç'] = 'c', ['Ç'] = 'c',
+        };
+        var sb = new StringBuilder();
+        foreach (var ch in label.Trim().ToLowerInvariant())
+        {
+            var c = map.TryGetValue(ch, out var mapped) ? mapped : ch;
+            if (c is >= 'a' and <= 'z' or >= '0' and <= '9')
+                sb.Append(c);
+            if (sb.Length >= 20) break;
+        }
+        return sb.Length > 0 ? sb.ToString() : "kat";
+    }
+
+    private static readonly (string Code, string Name, string Category, decimal Price, int Minutes, int Sort)[] DefaultServiceCatalog =
+    [
+        ("PER-001", "Periyodik bakım", "periyodik", 1400, 120, 1),
+        ("PER-002", "Yağ ve filtre değişimi", "periyodik", 1850, 60, 2),
+        ("PER-003", "Genel kontrol / ekspertiz", "periyodik", 500, 30, 3),
+        ("MOT-001", "Triger seti değişimi", "motor", 3500, 180, 4),
+        ("MOT-002", "Triger + devirdaim değişimi", "motor", 4200, 210, 5),
+        ("MOT-003", "Devirdaim (su pompası) değişimi", "motor", 1800, 90, 6),
+        ("MOT-004", "Motor üst takım conta değişimi", "motor", 6500, 240, 7),
+        ("MOT-005", "Enjektör temizliği", "motor", 1200, 60, 8),
+        ("MOT-006", "Turbo değişimi", "motor", 5500, 180, 9),
+        ("MOT-007", "V kayışı değişimi", "motor", 700, 40, 10),
+        ("FRN-001", "Ön fren balata değişimi", "fren", 900, 90, 11),
+        ("FRN-002", "Arka fren balata değişimi", "fren", 850, 90, 12),
+        ("FRN-003", "Ön fren disk değişimi", "fren", 1200, 90, 13),
+        ("FRN-004", "Arka fren disk değişimi", "fren", 1100, 90, 14),
+        ("FRN-005", "Fren hidroliği değişimi", "fren", 500, 40, 15),
+        ("FRN-006", "ABS arıza tespit", "fren", 700, 45, 16),
+        ("SUS-001", "Ön amortisör değişimi", "suspansiyon", 1600, 90, 17),
+        ("SUS-002", "Arka amortisör değişimi", "suspansiyon", 1500, 90, 18),
+        ("SUS-003", "Rot başı değişimi", "suspansiyon", 700, 45, 19),
+        ("SUS-004", "Rotil değişimi", "suspansiyon", 750, 45, 20),
+        ("SUS-005", "Salıncak değişimi", "suspansiyon", 1300, 60, 21),
+        ("SUS-006", "Aks körüğü değişimi", "suspansiyon", 900, 50, 22),
+        ("SUS-007", "Rot balans ayarı", "suspansiyon", 600, 40, 23),
+        ("ELK-001", "Akü değişimi", "elektrik", 400, 30, 24),
+        ("ELK-002", "Marş motoru tamiri", "elektrik", 1500, 90, 25),
+        ("ELK-003", "Alternatör tamiri", "elektrik", 1600, 90, 26),
+        ("ELK-004", "Buji değişimi", "elektrik", 500, 40, 27),
+        ("ELK-005", "Arıza tespit (diagnostik)", "elektrik", 600, 45, 28),
+        ("ELK-006", "Far / ampul değişimi", "elektrik", 350, 20, 29),
+        ("KLM-001", "Klima gaz dolumu", "klima", 900, 45, 30),
+        ("KLM-002", "Klima bakımı (polen + gaz)", "klima", 1300, 60, 31),
+        ("KLM-003", "Klima kompresör değişimi", "klima", 4500, 150, 32),
+        ("SNZ-001", "Şanzıman yağı değişimi", "sanziman", 1500, 60, 33),
+        ("SNZ-002", "Debriyaj seti değişimi", "sanziman", 4800, 180, 34),
+        ("SNZ-003", "Otomatik şanzıman bakımı", "sanziman", 3200, 120, 35),
+        ("LAS-001", "Lastik değişimi (4 adet)", "lastik", 600, 40, 36),
+        ("LAS-002", "Lastik tamiri", "lastik", 200, 20, 37),
+        ("LAS-003", "Balans ayarı", "lastik", 400, 30, 38),
+        ("LAS-004", "Rot ayarı", "lastik", 500, 40, 39),
+        ("KPR-001", "Göçük düzeltme (boyasız)", "kaporta", 1500, 90, 40),
+        ("KPR-002", "Boya (parça başı)", "kaporta", 2500, 180, 41),
+    ];
+
+    private static async Task SeedDefaultServiceCatalogAsync(SqlConnection conn, Guid shopId)
+    {
+        await SeedDefaultServiceCategoriesAsync(conn, shopId);
+        var exists = await conn.ExecuteScalarAsync<int>(
+            "SELECT COUNT(1) FROM dbo.service_catalog WHERE shop_id=@shopId",
+            new { shopId });
+        if (exists > 0) return;
+        foreach (var row in DefaultServiceCatalog)
+        {
+            try
+            {
+                await conn.ExecuteAsync(
+                    @"INSERT INTO dbo.service_catalog (shop_id, code, name, category, default_price, estimated_minutes, sort_order)
+                      VALUES (@shopId, @Code, @Name, @Category, @Price, @Minutes, @Sort)",
+                    new
+                    {
+                        shopId,
+                        row.Code,
+                        row.Name,
+                        row.Category,
+                        Price = row.Price,
+                        Minutes = row.Minutes,
+                        Sort = row.Sort,
+                    });
+            }
+            catch (SqlException ex) when (IsUniqueViolation(ex))
+            {
+                /* eşzamanlı ilk yükleme */
+            }
+        }
     }
 
     public async Task<IReadOnlyList<StockProductDto>> GetStockAsync(string? category = null, string? search = null)
@@ -1454,7 +1851,9 @@ public class DataService(
             new { id })).ToList();
 
         var services = (await conn.QueryAsync<ServiceLineDto>(
-            "SELECT id AS Id, title AS Title, price AS Price FROM dbo.services WHERE work_order_id=@id",
+            @"SELECT id AS Id, title AS Title, price AS Price,
+                     service_catalog_id AS ServiceCatalogId
+              FROM dbo.services WHERE work_order_id=@id",
             new { id })).ToList();
 
         var parts = (await conn.QueryAsync<PartLineDto>(
@@ -1476,7 +1875,8 @@ public class DataService(
             wo.id, (long)wo.OrderNo, (string)wo.status,
             new VehicleDto(wo.VehicleId, wo.CustomerId, (string)wo.CustomerName, (string)wo.plate,
                 (string)wo.brand, (string)wo.model, wo.ModelYear, wo.color, (string)wo.fuel,
-                wo.ChassisNo, wo.EngineNo, wo.EngineVolume, wo.mileage, (string)wo.status),
+                wo.ChassisNo, wo.EngineNo, wo.EngineVolume,
+                (int?)wo.MileageIn ?? (int?)wo.mileage, (string)wo.status),
             new CustomerDto(wo.CustomerId, (string)wo.CustomerType, (string)wo.CustomerName, null,
                 (string)wo.CustomerPhone, wo.CustomerEmail, wo.CustomerAddress, wo.CustomerCity),
             complaints, services, parts,
@@ -1499,6 +1899,405 @@ public class DataService(
         sql += " ORDER BY u.full_name";
         var rows = await conn.QueryAsync<StaffDto>(sql, new { shopId, callerUserId });
         return rows.ToList();
+    }
+
+    public async Task<AccountProfileDto?> GetAccountProfileAsync()
+    {
+        var shopId = tenant.RequireShopId();
+        var userId = tenant.RequireUserId();
+        await using var conn = await tenant.OpenAsync();
+        return await conn.QuerySingleOrDefaultAsync<AccountProfileDto>(
+            @"SELECT u.id AS Id, u.full_name AS FullName, u.phone AS Phone, u.username AS Username,
+                     u.email AS Email, su.role AS Role, su.title AS Title,
+                     CAST(su.is_owner AS bit) AS IsOwner
+              FROM dbo.users u
+              INNER JOIN dbo.shop_users su ON su.user_id = u.id AND su.shop_id = @shopId
+              WHERE u.id = @userId AND su.is_active = 1 AND u.is_active = 1",
+            new { shopId, userId });
+    }
+
+    public async Task<AccountProfileDto?> UpdateAccountProfileAsync(UpdateAccountProfileRequest req)
+    {
+        var shopId = tenant.RequireShopId();
+        var userId = tenant.RequireUserId();
+        var fullName = (req.FullName ?? "").Trim();
+        if (fullName.Length < 2)
+            throw new InvalidOperationException("Ad soyad en az 2 karakter olmalı.");
+        var phone = NormalizePhone(req.Phone);
+        if (phone.Length < 7)
+            throw new InvalidOperationException("Telefon geçersiz.");
+        var username = NormalizeUsername(req.Username);
+
+        await using var conn = await tenant.OpenAsync();
+        await EnsureUsernameAvailableAsync(conn, username, userId);
+        await EnsurePhoneAvailableAsync(conn, phone, userId);
+        var n = await conn.ExecuteAsync(
+            @"UPDATE dbo.users
+              SET full_name=@fullName, phone=@phone, username=@username, updated_at=SYSUTCDATETIME()
+              WHERE id=@userId AND is_active=1",
+            new { userId, fullName, phone, username });
+        if (n == 0) return null;
+        return await GetAccountProfileAsync();
+    }
+
+    public async Task ChangeOwnPasswordAsync(ChangePasswordRequest req)
+    {
+        var userId = tenant.RequireUserId();
+        var current = req.CurrentPassword ?? "";
+        var next = req.NewPassword ?? "";
+        if (next.Trim().Length < 4)
+            throw new InvalidOperationException("Yeni şifre en az 4 karakter olmalı.");
+        await using var conn = await tenant.OpenAsync();
+        var hash = await conn.ExecuteScalarAsync<string>(
+            "SELECT password_hash FROM dbo.users WHERE id=@userId AND is_active=1",
+            new { userId });
+        if (hash is null)
+            throw new InvalidOperationException("Kullanıcı bulunamadı.");
+        if (!string.Equals(hash, PasswordHasher.Hash(current), StringComparison.Ordinal))
+            throw new InvalidOperationException("Mevcut şifre hatalı.");
+        await conn.ExecuteAsync(
+            @"UPDATE dbo.users SET password_hash=@hash, updated_at=SYSUTCDATETIME() WHERE id=@userId",
+            new { userId, hash = PasswordHasher.Hash(next.Trim()) });
+    }
+
+    public async Task<ShopUsersReportDto> GetShopUsersAsync()
+    {
+        RequireShopAdmin();
+        var shopId = tenant.RequireShopId();
+        await using var conn = await tenant.OpenAsync();
+        var users = (await conn.QueryAsync<ShopUserDto>(
+            @"SELECT u.id AS UserId, u.full_name AS FullName, u.phone AS Phone, u.username AS Username,
+                     su.role AS Role, su.title AS Title,
+                     CAST(su.is_owner AS bit) AS IsOwner, CAST(su.is_active AS bit) AS IsActive,
+                     su.joined_at AS JoinedAt
+              FROM dbo.shop_users su
+              INNER JOIN dbo.users u ON u.id = su.user_id
+              WHERE su.shop_id = @shopId
+              ORDER BY su.is_owner DESC, su.is_active DESC, u.full_name",
+            new { shopId })).AsList();
+        var ent = await plans.GetForShopAsync(shopId);
+        return new ShopUsersReportDto(users, users.Count(u => u.IsActive), ent?.MaxUsers);
+    }
+
+    public async Task<ShopUserDto> CreateShopUserAsync(CreateShopUserRequest req)
+    {
+        RequireShopAdmin();
+        var shopId = tenant.RequireShopId();
+        var fullName = (req.FullName ?? "").Trim();
+        if (fullName.Length < 2)
+            throw new InvalidOperationException("Ad soyad en az 2 karakter olmalı.");
+        var phone = NormalizePhone(req.Phone);
+        if (phone.Length < 7)
+            throw new InvalidOperationException("Telefon geçersiz.");
+        var password = (req.Password ?? "").Trim();
+        if (password.Length < 4)
+            throw new InvalidOperationException("Şifre en az 4 karakter olmalı.");
+        var role = NormalizeShopRole(req.Role);
+        var title = string.IsNullOrWhiteSpace(req.Title) ? null : req.Title.Trim();
+        var username = NormalizeUsername(req.Username) ?? MakeUsername(fullName, phone);
+
+        await using var conn = await tenant.OpenAsync();
+        var ent = await PlanEntitlementsService.QueryAsync(conn, shopId);
+        var limit = ent?.MaxUsers;
+        await using var tx = await conn.BeginTransactionAsync();
+        var active = await conn.ExecuteScalarAsync<int>(
+            "SELECT COUNT(1) FROM dbo.shop_users WHERE shop_id=@shopId AND is_active=1",
+            new { shopId }, tx);
+        if (limit.HasValue && active >= limit.Value)
+            throw new PlanLimitExceededException(
+                $"Kullanıcı limiti doldu ({active}/{limit}). Paketi yükseltin veya bir kullanıcıyı pasifleştirin.");
+
+        await EnsureUsernameAvailableAsync(conn, username, null, tx);
+
+        var existing = await conn.QuerySingleOrDefaultAsync<dynamic>(
+            "SELECT id, CAST(is_active AS bit) AS IsActive FROM dbo.users WHERE phone=@phone",
+            new { phone }, tx);
+
+        Guid userId;
+        if (existing is null)
+        {
+            userId = Guid.NewGuid();
+            await conn.ExecuteAsync(
+                @"INSERT INTO dbo.users (id, username, full_name, phone, password_hash, default_shop_id)
+                  VALUES (@userId, @username, @fullName, @phone, @hash, @shopId)",
+                new
+                {
+                    userId, username, fullName, phone, shopId,
+                    hash = PasswordHasher.Hash(password),
+                }, tx);
+        }
+        else
+        {
+            userId = (Guid)existing.id;
+            var membership = await conn.QuerySingleOrDefaultAsync<dynamic>(
+                @"SELECT id, CAST(is_active AS bit) AS IsActive
+                  FROM dbo.shop_users WHERE shop_id=@shopId AND user_id=@userId",
+                new { shopId, userId }, tx);
+            if (membership is not null)
+            {
+                if (membership.IsActive is true)
+                    throw new InvalidOperationException("Bu kullanıcı zaten bu serviste aktif.");
+                await conn.ExecuteAsync(
+                    @"UPDATE dbo.shop_users
+                      SET is_active=1, role=@role, title=@title, joined_at=SYSUTCDATETIME()
+                      WHERE id=@id",
+                    new { id = (Guid)membership.id, role, title }, tx);
+                await conn.ExecuteAsync(
+                    @"UPDATE dbo.users SET full_name=@fullName, password_hash=@hash, is_active=1, updated_at=SYSUTCDATETIME()
+                      WHERE id=@userId",
+                    new { userId, fullName, hash = PasswordHasher.Hash(password) }, tx);
+                await tx.CommitAsync();
+                return await GetShopUserAsync(conn, shopId, userId);
+            }
+            await EnsurePhoneAvailableAsync(conn, phone, userId, tx);
+            await conn.ExecuteAsync(
+                @"UPDATE dbo.users
+                  SET full_name=@fullName, password_hash=@hash, is_active=1, updated_at=SYSUTCDATETIME()
+                  WHERE id=@userId",
+                new { userId, fullName, hash = PasswordHasher.Hash(password) }, tx);
+        }
+
+        await conn.ExecuteAsync(
+            @"INSERT INTO dbo.shop_users (shop_id, user_id, role, title, is_owner, is_active)
+              VALUES (@shopId, @userId, @role, @title, 0, 1)",
+            new { shopId, userId, role, title }, tx);
+        await tx.CommitAsync();
+        return await GetShopUserAsync(conn, shopId, userId);
+    }
+
+    public async Task<ShopUserDto?> UpdateShopUserAsync(Guid userId, UpdateShopUserRequest req)
+    {
+        RequireShopAdmin();
+        var shopId = tenant.RequireShopId();
+        var fullName = (req.FullName ?? "").Trim();
+        if (fullName.Length < 2)
+            throw new InvalidOperationException("Ad soyad en az 2 karakter olmalı.");
+        var phone = NormalizePhone(req.Phone);
+        if (phone.Length < 7)
+            throw new InvalidOperationException("Telefon geçersiz.");
+        var role = NormalizeShopRole(req.Role);
+        var title = string.IsNullOrWhiteSpace(req.Title) ? null : req.Title.Trim();
+        var username = NormalizeUsername(req.Username);
+
+        await using var conn = await tenant.OpenAsync();
+        var membership = await conn.QuerySingleOrDefaultAsync<dynamic>(
+            @"SELECT CAST(is_owner AS bit) AS IsOwner FROM dbo.shop_users
+              WHERE shop_id=@shopId AND user_id=@userId",
+            new { shopId, userId });
+        if (membership is null) return null;
+        if (membership.IsOwner is true && role != "admin")
+            throw new InvalidOperationException("Servis sahibinin rolü yönetici olarak kalmalı.");
+
+        await EnsureUsernameAvailableAsync(conn, username, userId);
+        await EnsurePhoneAvailableAsync(conn, phone, userId);
+        await conn.ExecuteAsync(
+            @"UPDATE dbo.users
+              SET full_name=@fullName, phone=@phone, username=ISNULL(@username, username), updated_at=SYSUTCDATETIME()
+              WHERE id=@userId",
+            new { userId, fullName, phone, username });
+        await conn.ExecuteAsync(
+            @"UPDATE dbo.shop_users SET role=@role, title=@title
+              WHERE shop_id=@shopId AND user_id=@userId",
+            new { shopId, userId, role, title });
+        return await GetShopUserAsync(conn, shopId, userId);
+    }
+
+    public async Task ResetShopUserPasswordAsync(Guid userId, string newPassword)
+    {
+        RequireShopAdmin();
+        var shopId = tenant.RequireShopId();
+        var next = (newPassword ?? "").Trim();
+        if (next.Length < 4)
+            throw new InvalidOperationException("Şifre en az 4 karakter olmalı.");
+        await using var conn = await tenant.OpenAsync();
+        var inShop = await conn.ExecuteScalarAsync<int>(
+            "SELECT COUNT(1) FROM dbo.shop_users WHERE shop_id=@shopId AND user_id=@userId",
+            new { shopId, userId });
+        if (inShop == 0)
+            throw new InvalidOperationException("Kullanıcı bu serviste yok.");
+        var sessionId = Guid.NewGuid();
+        await conn.ExecuteAsync(
+            @"UPDATE dbo.users
+              SET password_hash=@hash, session_id=@sessionId, updated_at=SYSUTCDATETIME()
+              WHERE id=@userId",
+            new { userId, hash = PasswordHasher.Hash(next), sessionId });
+    }
+
+    public async Task SetShopUserActiveAsync(Guid userId, bool active)
+    {
+        RequireShopAdmin();
+        var shopId = tenant.RequireShopId();
+        var callerId = tenant.RequireUserId();
+        if (userId == callerId)
+            throw new InvalidOperationException("Kendi hesabınızı pasifleştiremezsiniz.");
+
+        await using var conn = await tenant.OpenAsync();
+        var ent = active ? await PlanEntitlementsService.QueryAsync(conn, shopId) : null;
+        await using var tx = await conn.BeginTransactionAsync();
+        var row = await conn.QuerySingleOrDefaultAsync<dynamic>(
+            @"SELECT CAST(is_owner AS bit) AS IsOwner, CAST(is_active AS bit) AS IsActive
+              FROM dbo.shop_users WHERE shop_id=@shopId AND user_id=@userId",
+            new { shopId, userId }, tx);
+        if (row is null)
+            throw new InvalidOperationException("Üyelik bulunamadı.");
+
+        if (active)
+        {
+            var limit = ent?.MaxUsers;
+            var count = await conn.ExecuteScalarAsync<int>(
+                "SELECT COUNT(1) FROM dbo.shop_users WHERE shop_id=@shopId AND is_active=1",
+                new { shopId }, tx);
+            if (limit.HasValue && count >= limit.Value)
+                throw new PlanLimitExceededException($"Kullanıcı limiti doldu ({count}/{limit}).");
+            await conn.ExecuteAsync(
+                "UPDATE dbo.shop_users SET is_active=1 WHERE shop_id=@shopId AND user_id=@userId",
+                new { shopId, userId }, tx);
+        }
+        else
+        {
+            if (row.IsOwner is true)
+            {
+                var otherAdmin = await conn.ExecuteScalarAsync<int>(
+                    @"SELECT COUNT(1) FROM dbo.shop_users
+                      WHERE shop_id=@shopId AND is_active=1 AND user_id<>@userId AND role=N'admin'",
+                    new { shopId, userId }, tx);
+                if (otherAdmin == 0)
+                    throw new InvalidOperationException("Son yönetici pasifleştirilemez.");
+            }
+            await conn.ExecuteAsync(
+                "UPDATE dbo.shop_users SET is_active=0 WHERE shop_id=@shopId AND user_id=@userId",
+                new { shopId, userId }, tx);
+        }
+        await tx.CommitAsync();
+    }
+
+    /// <summary>
+    /// Servisten üyeliği kaldırır. users satırı ve geçmiş iş emirleri kalır
+    /// (assigned_user_id / opened_by FK bozulmaz). Aynı telefonla tekrar eklenebilir.
+    /// </summary>
+    public async Task DeleteShopUserAsync(Guid userId)
+    {
+        RequireShopAdmin();
+        var shopId = tenant.RequireShopId();
+        var callerId = tenant.RequireUserId();
+        if (userId == callerId)
+            throw new InvalidOperationException("Kendi hesabınızı silemezsiniz.");
+
+        await using var conn = await tenant.OpenAsync();
+        await using var tx = await conn.BeginTransactionAsync();
+        var row = await conn.QuerySingleOrDefaultAsync<dynamic>(
+            @"SELECT CAST(is_owner AS bit) AS IsOwner, CAST(is_active AS bit) AS IsActive, role AS Role
+              FROM dbo.shop_users WHERE shop_id=@shopId AND user_id=@userId",
+            new { shopId, userId }, tx);
+        if (row is null)
+            throw new InvalidOperationException("Üyelik bulunamadı.");
+        if (row.IsOwner is true)
+            throw new InvalidOperationException("Servis sahibi silinemez.");
+
+        var role = (string)row.Role;
+        if (string.Equals(role, "admin", StringComparison.OrdinalIgnoreCase) && row.IsActive is true)
+        {
+            var otherAdmin = await conn.ExecuteScalarAsync<int>(
+                @"SELECT COUNT(1) FROM dbo.shop_users
+                  WHERE shop_id=@shopId AND is_active=1 AND user_id<>@userId AND role=N'admin'",
+                new { shopId, userId }, tx);
+            if (otherAdmin == 0)
+                throw new InvalidOperationException("Son yönetici silinemez.");
+        }
+
+        await conn.ExecuteAsync(
+            "DELETE FROM dbo.shop_users WHERE shop_id=@shopId AND user_id=@userId",
+            new { shopId, userId }, tx);
+
+        var remaining = await conn.ExecuteScalarAsync<int>(
+            "SELECT COUNT(1) FROM dbo.shop_users WHERE user_id=@userId AND is_active=1",
+            new { userId }, tx);
+        await conn.ExecuteAsync(
+            @"UPDATE dbo.users
+              SET default_shop_id = CASE WHEN default_shop_id=@shopId THEN NULL ELSE default_shop_id END,
+                  session_id = CASE WHEN @remaining=0 THEN NEWID() ELSE session_id END,
+                  updated_at = SYSUTCDATETIME()
+              WHERE id=@userId",
+            new { shopId, userId, remaining }, tx);
+        await tx.CommitAsync();
+    }
+
+    private void RequireShopAdmin()
+    {
+        if (!string.Equals(tenant.RequireRole(), "admin", StringComparison.OrdinalIgnoreCase))
+            throw new UnauthorizedAccessException("Bu işlem için yönetici yetkisi gerekir.");
+    }
+
+    private static async Task<ShopUserDto> GetShopUserAsync(SqlConnection conn, Guid shopId, Guid userId)
+    {
+        var row = await conn.QuerySingleAsync<ShopUserDto>(
+            @"SELECT u.id AS UserId, u.full_name AS FullName, u.phone AS Phone, u.username AS Username,
+                     su.role AS Role, su.title AS Title,
+                     CAST(su.is_owner AS bit) AS IsOwner, CAST(su.is_active AS bit) AS IsActive,
+                     su.joined_at AS JoinedAt
+              FROM dbo.shop_users su
+              INNER JOIN dbo.users u ON u.id = su.user_id
+              WHERE su.shop_id=@shopId AND su.user_id=@userId",
+            new { shopId, userId });
+        return row;
+    }
+
+    private static async Task EnsureUsernameAvailableAsync(
+        SqlConnection conn, string? username, Guid? excludeUserId, System.Data.Common.DbTransaction? tx = null)
+    {
+        if (string.IsNullOrWhiteSpace(username)) return;
+        var taken = await conn.ExecuteScalarAsync<int>(
+            @"SELECT COUNT(1) FROM dbo.users
+              WHERE username IS NOT NULL AND LOWER(username)=LOWER(@username)
+                AND (@excludeUserId IS NULL OR id<>@excludeUserId)",
+            new { username, excludeUserId }, tx);
+        if (taken > 0)
+            throw new InvalidOperationException("Bu kullanıcı adı kullanılıyor.");
+    }
+
+    private static async Task EnsurePhoneAvailableAsync(
+        SqlConnection conn, string phone, Guid? excludeUserId, System.Data.Common.DbTransaction? tx = null)
+    {
+        var taken = await conn.ExecuteScalarAsync<int>(
+            @"SELECT COUNT(1) FROM dbo.users WHERE phone=@phone AND (@excludeUserId IS NULL OR id<>@excludeUserId)",
+            new { phone, excludeUserId }, tx);
+        if (taken > 0)
+            throw new InvalidOperationException("Bu telefon başka bir kullanıcıda kayıtlı.");
+    }
+
+    private static string NormalizePhone(string? raw)
+    {
+        var p = (raw ?? "").Trim();
+        return Regex.Replace(p, @"\s+", " ");
+    }
+
+    private static string NormalizeShopRole(string? role)
+    {
+        var r = (role ?? "personel").Trim().ToLowerInvariant();
+        if (r is not ("admin" or "usta" or "personel"))
+            throw new InvalidOperationException("Geçersiz rol.");
+        return r;
+    }
+
+    private static string? NormalizeUsername(string? raw)
+    {
+        var u = (raw ?? "").Trim().ToLowerInvariant();
+        if (u.Length == 0) return null;
+        if (u.Length < 3 || u.Length > 50)
+            throw new InvalidOperationException("Kullanıcı adı 3–50 karakter olmalı.");
+        if (!Regex.IsMatch(u, @"^[a-z0-9._-]+$"))
+            throw new InvalidOperationException(
+                "Kullanıcı adı yalnızca harf, rakam, nokta, alt çizgi ve tire içerebilir.");
+        return u;
+    }
+
+    private static string MakeUsername(string fullName, string phone)
+    {
+        var baseName = Regex.Replace(fullName.ToLowerInvariant(), @"[^a-z0-9]", "");
+        if (baseName.Length < 3)
+            baseName = "user" + Regex.Replace(phone, @"\D", "");
+        if (baseName.Length > 40) baseName = baseName[..40];
+        return baseName + "_" + Guid.NewGuid().ToString("N")[..6];
     }
 
     public async Task<PaymentsPendingReportDto> GetPaymentsPendingAsync()
@@ -1706,26 +2505,11 @@ public class DataService(
         await using var conn = await tenant.OpenAsync();
 
         var current = await conn.QuerySingleOrDefaultAsync<dynamic>(
-            @"SELECT status, closed_at,
-                     CASE WHEN closed_at IS NOT NULL
-                          AND CAST(DATEADD(HOUR, 3, closed_at) AS date) = CAST(DATEADD(HOUR, 3, SYSUTCDATETIME()) AS date)
-                          THEN 1 ELSE 0 END AS same_local_day
-              FROM dbo.work_orders WHERE id=@id AND shop_id=@shopId",
+            @"SELECT status FROM dbo.work_orders WHERE id=@id AND shop_id=@shopId",
             new { id, shopId });
         if (current is null) return false;
 
         string currentStatus = (string)current.status;
-        bool sameLocalDay = (int)current.same_local_day == 1;
-        bool currentIsTerminal = currentStatus is "tamamlandi" or "teslim_edildi" or "odeme_tamamlandi";
-        bool targetReopensWork = status is "bekliyor" or "islemde";
-
-        // "Same day" is evaluated in Turkey local time (UTC+3, fixed offset — no DST since 2016),
-        // even though closed_at is stored in UTC.
-        if (currentIsTerminal && targetReopensWork)
-        {
-            if (!sameLocalDay)
-                throw new WorkOrderReopenBlockedException();
-        }
 
         var allowed = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
             { "bekliyor", "islemde", "tamamlandi", "teslim_edildi", "odeme_tamamlandi" };
@@ -2347,12 +3131,22 @@ public class DataService(
         if (openedAtUtc is null) return null;
         var createdAt = EventStampForWorkOrder(openedAtUtc.Value);
 
+        Guid? catalogId = req.ServiceCatalogId;
+        if (catalogId.HasValue)
+        {
+            var catalogOk = await conn.ExecuteScalarAsync<int>(
+                @"SELECT COUNT(1) FROM dbo.service_catalog
+                  WHERE id=@catalogId AND shop_id=@shopId AND is_active=1",
+                new { catalogId, shopId });
+            if (catalogOk == 0) catalogId = null;
+        }
+
         var id = Guid.NewGuid();
         var n = await conn.ExecuteAsync(
             @"INSERT INTO dbo.services (id, shop_id, work_order_id, service_catalog_id, title, price, performed_by, created_at)
-              SELECT @id, @shopId, @woId, @ServiceCatalogId, @Title, @Price, @userId, @createdAt
+              SELECT @id, @shopId, @woId, @catalogId, @Title, @Price, @userId, @createdAt
               WHERE EXISTS (SELECT 1 FROM dbo.work_orders WHERE id=@woId AND shop_id=@shopId)",
-            new { id, shopId, woId, req.ServiceCatalogId, req.Title, req.Price, userId, createdAt });
+            new { id, shopId, woId, catalogId, req.Title, req.Price, userId, createdAt });
         if (n > 0)
         {
             await SyncWorkOrderPaymentStatusAsync(conn, woId, shopId);
@@ -2846,8 +3640,6 @@ public class DataService(
         var filterByName = nameKey.Length > 0 || stockProductId.HasValue;
         var filterByVehicle = vehicleId.HasValue;
         var filterBySupplier = sourceKey is "stok" or "disaridan";
-        if (!filterByName && !filterByVehicle && !filterBySupplier)
-            return [];
 
         await using var conn = await tenant.OpenAsync();
         var rows = await conn.QueryAsync<StockMovementDetailRow>(
@@ -2858,7 +3650,11 @@ public class DataService(
                        WHEN ISNULL(p.source, N'stok') = N'disaridan' THEN ISNULL(sup.full_name, N'Dışarıdan')
                        ELSE N'Stok'
                      END AS SupplierName,
-                     p.name AS PartName
+                     p.name AS PartName,
+                     v.id AS VehicleId,
+                     p.stock_product_id AS StockProductId,
+                     p.supplier_id AS SupplierId,
+                     ISNULL(p.source, N'stok') AS Source
               FROM dbo.work_order_parts p
               INNER JOIN dbo.work_orders wo ON wo.id = p.work_order_id
               INNER JOIN dbo.vehicles v ON v.id = wo.vehicle_id

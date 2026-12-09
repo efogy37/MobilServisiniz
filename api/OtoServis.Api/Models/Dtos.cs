@@ -236,7 +236,7 @@ public record CreateVehicleRequest(
     int? Mileage = null,
     string? Complaint = null,
     string? ComplaintCategory = null,
-    /// <summary>Geliş/servis tarihi (Türkiye takvim günü). Boşsa şimdi.</summary>
+    /// <summary>Geliş/servis tarih-saati (TR yerel, Unspecified). Boşsa anlık saat.</summary>
     DateTime? OpenedAt = null);
 
 public record UpdateVehicleRequest(
@@ -249,7 +249,10 @@ public record UpdateVehicleRequest(
     string? ChassisNo = null,
     string? EngineNo = null,
     string? EngineVolume = null,
-    int? Mileage = null);
+    int? Mileage = null,
+    /// <summary>Bu ziyaretin geliş tarih-saati (TR yerel). Boşsa değişmez.</summary>
+    DateTime? OpenedAt = null,
+    Guid? WorkOrderId = null);
 
 public record VehicleConflictDto(
     Guid VehicleId,
@@ -277,6 +280,26 @@ public record ServiceCatalogDto(
     string Category,
     decimal DefaultPrice,
     int? EstimatedMinutes);
+
+public record CreateServiceCatalogRequest(
+    string Name,
+    string Category = "genel",
+    decimal DefaultPrice = 0);
+
+public record UpdateServiceCatalogRequest(
+    string Name,
+    string Category,
+    decimal DefaultPrice);
+
+public class ServiceCatalogNameConflictException()
+    : Exception("Bu hizmet adı zaten kayıtlı. Farklı bir ad girin veya mevcut hizmeti düzenleyin.");
+
+public record ServiceCategoryDto(string Code, string Label, int SortOrder);
+
+public record CreateServiceCategoryRequest(string Label);
+
+public class ServiceCategoryConflictException()
+    : Exception("Bu kategori adı zaten kayıtlı.");
 
 public record WorkOrderDto(
     Guid Id,
@@ -314,7 +337,7 @@ public record WorkOrderDetailDto(
     int VisitNumber = 1);
 
 public record ComplaintDto(Guid Id, string Description, DateTime CreatedAt, string Category = "diger");
-public record ServiceLineDto(Guid Id, string Title, decimal Price);
+public record ServiceLineDto(Guid Id, string Title, decimal Price, Guid? ServiceCatalogId = null);
 
 /// <summary>Müşteri detayında araç tıklanınca gösterilen servis/ürün geçmişi.</summary>
 public record VehicleServiceHistoryDto(
@@ -459,7 +482,7 @@ public class WorkOrderReopenBlockedException()
 public record OpenNewVisitRequest(
     string? Complaint = null,
     string? ComplaintCategory = null,
-    /// <summary>Geliş/servis tarihi (Türkiye takvim günü). Boşsa şimdi.</summary>
+    /// <summary>Geliş/servis tarih-saati (TR yerel, Unspecified). Boşsa anlık saat.</summary>
     DateTime? OpenedAt = null);
 public record OpenNewVisitResponse(Guid VehicleId, Guid WorkOrderId);
 
@@ -547,7 +570,11 @@ public record StockMovementDetailRow(
     decimal UnitPrice,
     decimal? PurchasePrice,
     string? SupplierName,
-    string? PartName = null);
+    string? PartName = null,
+    Guid? VehicleId = null,
+    Guid? StockProductId = null,
+    Guid? SupplierId = null,
+    string? Source = null);
 
 /// <summary>Ürün bazlı alış (maliyet) / satış (ciro) / kâr özeti.</summary>
 public record StockPurchaseSaleRow(
@@ -626,6 +653,53 @@ public record SalesReportDto(
 
 public class SupplierPhoneConflictException()
     : Exception("Bu telefon numarasıyla kayıtlı bir cari zaten var.");
+
+public record AccountProfileDto(
+    Guid Id,
+    string FullName,
+    string Phone,
+    string? Username,
+    string? Email,
+    string Role,
+    string? Title,
+    bool IsOwner);
+
+public record UpdateAccountProfileRequest(string FullName, string Phone, string? Username = null);
+
+public record ChangePasswordRequest(string CurrentPassword, string NewPassword);
+
+public record ShopUserDto(
+    Guid UserId,
+    string FullName,
+    string Phone,
+    string? Username,
+    string Role,
+    string? Title,
+    bool IsOwner,
+    bool IsActive,
+    DateTime JoinedAt);
+
+public record ShopUsersReportDto(
+    IReadOnlyList<ShopUserDto> Users,
+    int ActiveCount,
+    int? MaxUsers);
+
+public record CreateShopUserRequest(
+    string FullName,
+    string Phone,
+    string Password,
+    string Role = "personel",
+    string? Title = null,
+    string? Username = null);
+
+public record UpdateShopUserRequest(
+    string FullName,
+    string Phone,
+    string Role,
+    string? Title = null,
+    string? Username = null);
+
+public record ResetShopUserPasswordRequest(string NewPassword);
 
 public record ScanRuhsatRequest(string ImageBase64, string? MimeType = "image/jpeg");
 

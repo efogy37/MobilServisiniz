@@ -4,6 +4,7 @@ import { Check, ChevronDown } from 'lucide-react-native'
 import { cn } from '@/lib/utils'
 import { colors } from '@/lib/theme'
 import { AppSheet, SheetCancelButton } from '@/components/app-modal'
+import { t } from '@/i18n'
 
 type InputMode = 'text' | 'numeric' | 'tel'
 
@@ -141,7 +142,7 @@ export function SelectField({
         visible={open}
         onClose={() => setOpen(false)}
         title={label}
-        subtitle="Listeden bir seçenek belirleyin"
+        subtitle={t('common.selectSubtitle')}
       >
         <ScrollView className="max-h-72" showsVerticalScrollIndicator={false}>
           {options.map((o) => {

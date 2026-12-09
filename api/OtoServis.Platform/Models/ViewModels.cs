@@ -20,6 +20,9 @@ public class ShopListItem
     public string TenantCode { get; set; } = "";
     public string Name { get; set; } = "";
     public string? City { get; set; }
+    public string? Phone { get; set; }
+    public string? OwnerName { get; set; }
+    public string? OwnerPhone { get; set; }
     public string SubscriptionPlan { get; set; } = "";
     public string PlanLabel { get; set; } = "";
     public int? MaxUsersOverride { get; set; }
@@ -32,6 +35,12 @@ public class ShopListItem
     public DateTime? LicenseExpiresAt { get; set; }
     public string LicenseStatus { get; set; } = "active";
     public int? DaysRemaining { get; set; }
+
+    /** Listede gösterilecek telefon: servis telefonu, yoksa sahip telefonu. */
+    public string? DisplayPhone =>
+        !string.IsNullOrWhiteSpace(Phone) ? Phone
+        : !string.IsNullOrWhiteSpace(OwnerPhone) ? OwnerPhone
+        : null;
 }
 
 public class ShopDetailViewModel
