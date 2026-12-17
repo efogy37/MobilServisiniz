@@ -39,7 +39,10 @@ async function shareHtmlFile(html: string, filename: string): Promise<boolean> {
     await navigator.share({ files: [file], title: safeName })
     return true
   } catch (e) {
-    if (e instanceof Error && e.name === 'AbortError') return true
+    // Kullanıcı iptali = başarılı say (hata gösterme)
+    if (e instanceof Error && (e.name === 'AbortError' || /cancel|dismiss/i.test(e.message))) {
+      return true
+    }
     return false
   }
 }

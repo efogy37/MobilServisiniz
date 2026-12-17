@@ -176,13 +176,13 @@ export const de = {
   },
   login: {
     subtitle: 'Mit Telefonnummer oder Benutzername anmelden',
-    identifier: 'Telefon oder Benutzername',
+    identifier: 'Telefon',
     password: 'Passwort',
     remember: 'Angemeldet bleiben',
     submit: 'Anmelden',
     demo: 'Demo anfragen',
     demoHint: 'Für ein neues Konto kontaktieren Sie uns über mobilservisiniz.com.',
-    needId: 'Bitte Telefonnummer oder Benutzername eingeben.',
+    needId: 'Bitte Telefonnummer eingeben.',
     needPassword: 'Das Passwort muss mindestens 4 Zeichen haben.',
     licenseTitle: 'Lizenz abgelaufen',
     licenseBody:

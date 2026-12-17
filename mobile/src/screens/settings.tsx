@@ -36,7 +36,6 @@ function roleOptions() {
 type UserFormState = {
   fullName: string
   phone: string
-  username: string
   role: string
   title: string
   password: string
@@ -45,7 +44,6 @@ type UserFormState = {
 const emptyUserForm = (): UserFormState => ({
   fullName: '',
   phone: '',
-  username: '',
   role: 'personel',
   title: '',
   password: '',
@@ -75,7 +73,6 @@ export function Settings({
 
   const [name, setName] = useState('')
   const [phone, setPhone] = useState('')
-  const [username, setUsername] = useState('')
 
   const [currentPassword, setCurrentPassword] = useState('')
   const [newPassword, setNewPassword] = useState('')
@@ -95,7 +92,6 @@ export function Settings({
       setProfile(me)
       setName(me.fullName)
       setPhone(me.phone)
-      setUsername(me.username ?? '')
       await persistUserRole(me.role)
       onRoleChange?.(me.role)
       if (isShopAdminRole(me.role)) {
@@ -124,7 +120,6 @@ export function Settings({
       const next = await updateAccountProfile({
         fullName: name.trim(),
         phone: phone.trim(),
-        username: username.trim() || null,
       })
       setProfile(next)
       onProfileNameChange?.(next.fullName)
@@ -182,7 +177,6 @@ export function Settings({
     setUserForm({
       fullName: u.fullName,
       phone: u.phone,
-      username: u.username ?? '',
       role: u.role,
       title: u.title ?? '',
       password: '',
@@ -215,7 +209,6 @@ export function Settings({
           password: userForm.password.trim(),
           role: userForm.role,
           title: userForm.title.trim() || undefined,
-          username: userForm.username.trim() || undefined,
         })
       } else if (userFormFor) {
         await updateShopUser(userFormFor.userId, {
@@ -223,7 +216,6 @@ export function Settings({
           phone: userForm.phone.trim(),
           role: userForm.role,
           title: userForm.title.trim() || undefined,
-          username: userForm.username.trim() || undefined,
         })
       }
       setUserFormFor(null)
@@ -355,12 +347,6 @@ export function Settings({
           placeholder={t('settings.phonePh')}
           inputMode="tel"
         />
-        <TextField
-          label={t('settings.usernameField')}
-          value={userForm.username}
-          onChange={(v) => setUserForm((s) => ({ ...s, username: v }))}
-          placeholder={t('settings.usernamePh')}
-        />
         <SelectField
           label={t('settings.roleLabel')}
           value={userForm.role}
@@ -435,12 +421,6 @@ export function Settings({
       <Section title={t('settings.profileSection')} icon={Pencil}>
         <TextField label={t('common.name')} value={name} onChange={setName} placeholder={t('settings.yourName')} />
         <TextField label={t('common.phone')} value={phone} onChange={setPhone} placeholder={t('settings.phonePhShort')} inputMode="tel" />
-        <TextField
-          label={t('settings.usernameField').replace(` (${t('common.optional')})`, '')}
-          value={username}
-          onChange={setUsername}
-          placeholder={t('settings.usernameOptional')}
-        />
         <Text className="text-xs text-muted-foreground">
           {t('settings.roleLine', { role: roleLabel(profile?.role ?? currentUser?.role ?? '') })}
           {profile?.isOwner ? ` · ${t('settings.shopOwner')}` : ''}
@@ -521,10 +501,7 @@ export function Settings({
                       {u.isOwner ? ` · ${t('settings.ownerShort')}` : ''}
                       {!u.isActive ? ` · ${t('settings.inactive')}` : ''}
                     </Text>
-                    <Text className="mt-0.5 text-xs text-muted-foreground">
-                      {u.phone}
-                      {u.username ? ` · ${u.username}` : ''}
-                    </Text>
+                    <Text className="mt-0.5 text-xs text-muted-foreground">{u.phone}</Text>
                   </View>
                   <Shield size={16} color={u.role === 'admin' ? colors.primary : colors.mutedForeground} />
                 </View>

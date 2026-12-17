@@ -5,8 +5,15 @@ export type Locale = 'tr' | 'de'
 export type { Dictionary }
 
 function resolveLocale(): Locale {
-  const raw = (process.env.EXPO_PUBLIC_LOCALE || 'tr').trim().toLowerCase()
-  return raw === 'de' ? 'de' : 'tr'
+  // Metro/Expo, `process.env.EXPO_PUBLIC_* || 'tr'` ifadelerini bazen bozuyor
+  // ('de'==='tr'.trim()... gibi). Karsilastirmayi sade tut + web host fallback.
+  const env = process.env.EXPO_PUBLIC_LOCALE
+  if (typeof env === 'string' && env.trim().toLowerCase() === 'de') return 'de'
+  if (typeof window !== 'undefined') {
+    const host = (window.location?.hostname || '').toLowerCase()
+    if (host.startsWith('app-de.') || host.includes('.de.') || host.endsWith('.de')) return 'de'
+  }
+  return 'tr'
 }
 
 export const locale: Locale = resolveLocale()

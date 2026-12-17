@@ -60,7 +60,8 @@ export function Login({
     setError('')
 
     const id = identifier.trim()
-    if (id.length < 3) {
+    const phoneDigits = id.replace(/\D/g, '')
+    if (phoneDigits.length < 7) {
       setError(t('login.needId'))
       return
     }
@@ -145,7 +146,8 @@ export function Login({
                       placeholder="05XX XXX XX XX"
                       autoCapitalize="none"
                       autoCorrect={false}
-                      keyboardType="default"
+                      keyboardType="phone-pad"
+                      textContentType="telephoneNumber"
                       placeholderTextColor={withAlpha(colors.mutedForeground, 0.6)}
                       className="h-14 flex-1 text-base font-medium text-foreground"
                     />

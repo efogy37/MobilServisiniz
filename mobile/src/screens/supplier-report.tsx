@@ -118,7 +118,20 @@ async function shareNativeFile(uri: string, mimeType: string, uti?: string) {
     Alert.alert(t('reports.shareTitle'), t('reports.shareUnavailable'))
     return
   }
-  await Sharing.shareAsync(uri, { mimeType, UTI: uti, dialogTitle: t('reports.shareReport') })
+  try {
+    await Sharing.shareAsync(uri, { mimeType, UTI: uti, dialogTitle: t('reports.shareReport') })
+  } catch (e) {
+    const msg = e instanceof Error ? e.message.toLowerCase() : ''
+    if (
+      (e instanceof Error && e.name === 'AbortError') ||
+      msg.includes('cancel') ||
+      msg.includes('dismiss') ||
+      msg.includes('user did not share')
+    ) {
+      return
+    }
+    throw e
+  }
 }
 
 function txTypeLabel(type: string) {

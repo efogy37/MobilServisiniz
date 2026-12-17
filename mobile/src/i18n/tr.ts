@@ -180,13 +180,13 @@ export const tr = {
   },
   login: {
     subtitle: 'Telefon veya kullanıcı adınız ile giriş yapın',
-    identifier: 'Telefon veya kullanıcı adı',
+    identifier: 'Telefon',
     password: 'Şifre',
     remember: 'Beni hatırla',
     submit: 'Giriş Yap',
     demo: 'Demo talep et',
     demoHint: 'Yeni hesap için mobilservisiniz.com üzerinden iletişime geçin.',
-    needId: 'Telefon numarası veya kullanıcı adınızı girin.',
+    needId: 'Telefon numaranızı girin.',
     needPassword: 'Şifre en az 4 karakter olmalı.',
     licenseTitle: 'Süreniz doldu',
     licenseBody:

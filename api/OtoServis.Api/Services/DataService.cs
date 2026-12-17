@@ -1926,16 +1926,14 @@ public class DataService(
         var phone = NormalizePhone(req.Phone);
         if (phone.Length < 7)
             throw new InvalidOperationException("Telefon geçersiz.");
-        var username = NormalizeUsername(req.Username);
 
         await using var conn = await tenant.OpenAsync();
-        await EnsureUsernameAvailableAsync(conn, username, userId);
         await EnsurePhoneAvailableAsync(conn, phone, userId);
         var n = await conn.ExecuteAsync(
             @"UPDATE dbo.users
-              SET full_name=@fullName, phone=@phone, username=@username, updated_at=SYSUTCDATETIME()
+              SET full_name=@fullName, phone=@phone, updated_at=SYSUTCDATETIME()
               WHERE id=@userId AND is_active=1",
-            new { userId, fullName, phone, username });
+            new { userId, fullName, phone });
         if (n == 0) return null;
         return await GetAccountProfileAsync();
     }
@@ -1994,7 +1992,8 @@ public class DataService(
             throw new InvalidOperationException("Şifre en az 4 karakter olmalı.");
         var role = NormalizeShopRole(req.Role);
         var title = string.IsNullOrWhiteSpace(req.Title) ? null : req.Title.Trim();
-        var username = NormalizeUsername(req.Username) ?? MakeUsername(fullName, phone);
+        // Giriş kimliği telefon; yeni kullanıcılarda username üretmiyoruz.
+        string? username = null;
 
         await using var conn = await tenant.OpenAsync();
         var ent = await PlanEntitlementsService.QueryAsync(conn, shopId);
@@ -2006,8 +2005,6 @@ public class DataService(
         if (limit.HasValue && active >= limit.Value)
             throw new PlanLimitExceededException(
                 $"Kullanıcı limiti doldu ({active}/{limit}). Paketi yükseltin veya bir kullanıcıyı pasifleştirin.");
-
-        await EnsureUsernameAvailableAsync(conn, username, null, tx);
 
         var existing = await conn.QuerySingleOrDefaultAsync<dynamic>(
             "SELECT id, CAST(is_active AS bit) AS IsActive FROM dbo.users WHERE phone=@phone",
@@ -2077,7 +2074,6 @@ public class DataService(
             throw new InvalidOperationException("Telefon geçersiz.");
         var role = NormalizeShopRole(req.Role);
         var title = string.IsNullOrWhiteSpace(req.Title) ? null : req.Title.Trim();
-        var username = NormalizeUsername(req.Username);
 
         await using var conn = await tenant.OpenAsync();
         var membership = await conn.QuerySingleOrDefaultAsync<dynamic>(
@@ -2088,13 +2084,12 @@ public class DataService(
         if (membership.IsOwner is true && role != "admin")
             throw new InvalidOperationException("Servis sahibinin rolü yönetici olarak kalmalı.");
 
-        await EnsureUsernameAvailableAsync(conn, username, userId);
         await EnsurePhoneAvailableAsync(conn, phone, userId);
         await conn.ExecuteAsync(
             @"UPDATE dbo.users
-              SET full_name=@fullName, phone=@phone, username=ISNULL(@username, username), updated_at=SYSUTCDATETIME()
+              SET full_name=@fullName, phone=@phone, updated_at=SYSUTCDATETIME()
               WHERE id=@userId",
-            new { userId, fullName, phone, username });
+            new { userId, fullName, phone });
         await conn.ExecuteAsync(
             @"UPDATE dbo.shop_users SET role=@role, title=@title
               WHERE shop_id=@shopId AND user_id=@userId",

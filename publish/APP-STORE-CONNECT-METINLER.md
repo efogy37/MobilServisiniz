@@ -140,9 +140,51 @@ Hassas: Health/Financial banka SDK yok; uygulama içi işletme cari/ödeme kayı
 | Alan | Değer |
 |------|--------|
 | Sign-in required | **Yes** |
-| Demo kullanıcı | Platform’dan bir test shop + telefon/şifre yazın |
+| User name | `05551112233` |
+| Password | `1234` |
 | Contact | Ozge Sekizkardeş · +905469089686 · info@mobilservisiniz.com |
-| Notes | “Oto servis B2B uygulamasıdır. Demo hesap ile giriş yapınız. Ruhsat okuma kamera izni ister.” |
+
+### Notes (Guideline 2.1 — kopyala-yapıştır)
+
+```
+Thank you for reviewing MobilServisiniz.
+
+PURPOSE & AUDIENCE
+MobilServisiniz is a B2B workshop management app for auto repair / vehicle service businesses (tamirhane / oto servis). It helps shops manage vehicle intake, work orders, stock, customer/supplier accounts (cari), payments/collections, and reports. It is not a consumer social app.
+
+DEMO ACCOUNT (Sign-in required)
+Phone: 05551112233
+Password: 1234
+After login, select the demo shop if prompted. Sample work orders, vehicles, stock, and cari data are already available.
+
+TYPICAL REVIEWER FLOW (please record from a physical device if needed)
+1) Launch app → log in with the demo credentials above
+2) Open a vehicle / work order from the home or list screen
+3) (Optional) Use ruhsat (vehicle registration) photo scan — requires Camera permission; AI extracts plate/brand/model
+4) Browse İş Emirleri (work orders), Tahsilat (payments), Stok/Raporlar, and Cari (customers/suppliers)
+5) Account deletion: this is a B2B tenant account. Users request account closure by emailing info@mobilservisiniz.com (documented in our Privacy Policy). Shop admins can deactivate staff users under Settings. There is no public self-registration social network; accounts are provisioned for businesses.
+
+USER-GENERATED CONTENT
+Content is business operational data (vehicles, work-order notes/photos, customer records) belonging to the shop — not a public social feed. There is no user-to-user messaging community; therefore no report/block of other app users. Inappropriate content is handled within the shop’s own staff/admin controls and by contacting support.
+
+PAID CONTENT / IN-APP PURCHASE
+No In-App Purchases. The iOS app is Free. Subscription plans (if any) are sold outside the App Store (website / offline B2B billing), not via StoreKit.
+
+EXTERNAL SERVICES
+- Our API: https://api.mobilservisiniz.com (auth, business data)
+- AI / OCR for ruhsat scanning when the user initiates a scan: Google Gemini, OpenAI (fallback), Tesseract (fallback)
+- No advertising SDKs / no tracking for ads
+
+REGIONAL DIFFERENCES
+Feature set is the same across regions. Turkish (₺) and German (€) locales differ in language/currency display only.
+
+REGULATORY / THIRD-PARTY MATERIAL
+Not a highly regulated industry app (not banking, health, gambling). No protected third-party copyrighted media catalogs. Vehicle registration photos are processed only when the shop user uploads them for intake.
+
+PRIVACY / SUPPORT
+Privacy Policy: https://www.mobilservisiniz.com/gizlilik-politikasi.html
+Support: info@mobilservisiniz.com · +90 (546) 908 96 86
+```
 
 ---
 

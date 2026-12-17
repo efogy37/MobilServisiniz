@@ -20,6 +20,11 @@ import * as Print from 'expo-print'
 import * as Sharing from 'expo-sharing'
 import { openWebPrintPreview } from '@/lib/web-print-share'
 import {
+  isShareCancelled,
+  openWhatsAppShare,
+  whatsAppAndroidShareExtra,
+} from '@/lib/whatsapp-share'
+import {
   Phone,
   MapPin,
   Plus,
@@ -185,13 +190,6 @@ async function attachPhotoAfterSave(
     )
     return false
   }
-}
-
-function normalizePhoneForWhatsApp(phone: string): string {
-  let p = phone.replace(/[^\d]/g, '')
-  if (p.startsWith('90') && p.length > 10) p = p.slice(2)
-  if (p.startsWith('0')) p = p.slice(1)
-  return `90${p}`
 }
 
 function resolveTotals(vehicle: Vehicle) {
@@ -454,21 +452,16 @@ async function resolveVehicleForShare(vehicle: Vehicle): Promise<Vehicle> {
   }
 }
 
-async function openWhatsAppToCustomer(phoneRaw: string, text: string) {
-  const phone = normalizePhoneForWhatsApp(phoneRaw)
-  const appUrl = `whatsapp://send?phone=${phone}&text=${encodeURIComponent(text)}`
-  const webUrl = `https://wa.me/${phone}?text=${encodeURIComponent(text)}`
-  try {
-    const canOpen = await Linking.canOpenURL(appUrl)
-    await Linking.openURL(canOpen ? appUrl : webUrl)
-  } catch {
-    Alert.alert(t('alerts.whatsappFailed'), t('alerts.whatsappMissing'))
-  }
+async function openWhatsAppToCustomer(phoneRaw: string | null | undefined, text: string) {
+  await openWhatsAppShare(phoneRaw, text)
 }
 
 /** Android: PDF'i WhatsApp'a, mümkünse ilgili müşteri sohbetine gönder. */
-async function sharePdfToWhatsAppAndroid(fileUri: string, phoneRaw: string, caption: string) {
-  const phone = normalizePhoneForWhatsApp(phoneRaw)
+async function sharePdfToWhatsAppAndroid(
+  fileUri: string,
+  phoneRaw: string | null | undefined,
+  caption: string,
+) {
   const FileSystem = await import('expo-file-system/legacy')
   const IntentLauncher = await import('expo-intent-launcher')
   const contentUri = await FileSystem.getContentUriAsync(fileUri)
@@ -476,11 +469,7 @@ async function sharePdfToWhatsAppAndroid(fileUri: string, phoneRaw: string, capt
     type: 'application/pdf',
     packageName: 'com.whatsapp',
     flags: 1,
-    extra: {
-      'android.intent.extra.STREAM': contentUri,
-      'android.intent.extra.TEXT': caption,
-      jid: `${phone}@s.whatsapp.net`,
-    },
+    extra: whatsAppAndroidShareExtra(contentUri, caption, phoneRaw),
   })
 }
 
@@ -516,16 +505,20 @@ async function sharePdf(vehicle: Vehicle) {
     await openWhatsAppToCustomer(fresh.customer.phone, caption)
     const canShare = await Sharing.isAvailableAsync()
     if (canShare) {
-      await Sharing.shareAsync(uri, {
-        mimeType: 'application/pdf',
-        UTI: 'com.adobe.pdf',
-        dialogTitle: t('vehicleDetail.pdfDialogTitle'),
-      })
+      try {
+        await Sharing.shareAsync(uri, {
+          mimeType: 'application/pdf',
+          UTI: 'com.adobe.pdf',
+          dialogTitle: t('vehicleDetail.pdfDialogTitle'),
+        })
+      } catch (e) {
+        if (!isShareCancelled(e)) showError(e)
+      }
     } else {
       Alert.alert(t('alerts.shareUnavailable'), t('alerts.sharePdfUnavailable'))
     }
   } catch (e) {
-    showError(e)
+    if (!isShareCancelled(e)) showError(e)
   }
 }
 
@@ -539,7 +532,7 @@ async function shareAsText(vehicle: Vehicle) {
         return
       }
     } catch (e) {
-      if (e instanceof Error && e.name === 'AbortError') return
+      if (isShareCancelled(e)) return
     }
     try {
       await navigator.clipboard.writeText(text)
@@ -552,7 +545,7 @@ async function shareAsText(vehicle: Vehicle) {
   try {
     await Share.share({ message: text })
   } catch (e) {
-    showError(e)
+    if (!isShareCancelled(e)) showError(e)
   }
 }
 
@@ -2208,7 +2201,8 @@ function IbanShareSheet({
     const message = buildIbanShareText(info, vehicle, amount)
     try {
       await Share.share({ message })
-    } catch {
+    } catch (e) {
+      if (isShareCancelled(e)) return
       Alert.alert(t('alerts.shareUnavailable'), t('vehicleDetail.shareUnavailableDevice'))
     }
   }
@@ -2219,14 +2213,7 @@ function IbanShareSheet({
       return
     }
     const message = buildIbanShareText(info, vehicle, amount)
-    const phone = normalizePhoneForWhatsApp(vehicle.customer.phone)
-    const url = `https://wa.me/${phone}?text=${encodeURIComponent(message)}`
-    const can = await Linking.canOpenURL(url)
-    if (!can) {
-      Alert.alert(t('alerts.whatsappFailed'), t('alerts.whatsappMissing'))
-      return
-    }
-    await Linking.openURL(url)
+    await openWhatsAppToCustomer(vehicle.customer.phone, message)
   }
 
   return (
@@ -2798,17 +2785,21 @@ function InfoTab({
         <Text className="mt-3 text-lg font-extrabold text-foreground">
           {vehicle.customer.name}
         </Text>
-        <Pressable
-          onPress={() =>
-            Linking.openURL(`tel:${vehicle.customer.phone.replace(/\s/g, '')}`)
-          }
-          className="mt-2 flex-row items-center gap-2"
-        >
-          <Phone size={16} color={colors.primary} />
-          <Text className="text-sm font-semibold text-primary">
-            {vehicle.customer.phone}
-          </Text>
-        </Pressable>
+        {vehicle.customer.phone?.trim() ? (
+          <Pressable
+            onPress={() =>
+              Linking.openURL(`tel:${vehicle.customer.phone.replace(/\s/g, '')}`)
+            }
+            className="mt-2 flex-row items-center gap-2"
+          >
+            <Phone size={16} color={colors.primary} />
+            <Text className="text-sm font-semibold text-primary">
+              {vehicle.customer.phone}
+            </Text>
+          </Pressable>
+        ) : (
+          <Text className="mt-2 text-sm text-muted-foreground">—</Text>
+        )}
         {vehicle.customer.address ? (
           <View className="mt-1.5 flex-row items-center gap-2">
             <MapPin size={16} color={colors.mutedForeground} />

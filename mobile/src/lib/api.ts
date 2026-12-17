@@ -657,14 +657,12 @@ export async function getAccountProfile(): Promise<AccountProfile> {
 export async function updateAccountProfile(data: {
   fullName: string
   phone: string
-  username?: string | null
 }): Promise<AccountProfile> {
   const raw = await api<any>('/api/account', {
     method: 'PUT',
     body: JSON.stringify({
       fullName: data.fullName,
       phone: data.phone,
-      username: data.username || null,
     }),
   })
   await AsyncStorage.setItem(USER_KEY, raw.fullName ?? raw.FullName ?? data.fullName)
@@ -696,7 +694,6 @@ export async function createShopUser(data: {
   password: string
   role: string
   title?: string
-  username?: string
 }): Promise<ShopUser> {
   const raw = await api<any>('/api/shopusers', {
     method: 'POST',
@@ -706,7 +703,6 @@ export async function createShopUser(data: {
       password: data.password,
       role: data.role,
       title: data.title || null,
-      username: data.username || null,
     }),
   })
   return mapShopUser(raw)
@@ -714,7 +710,7 @@ export async function createShopUser(data: {
 
 export async function updateShopUser(
   userId: string,
-  data: { fullName: string; phone: string; role: string; title?: string; username?: string },
+  data: { fullName: string; phone: string; role: string; title?: string },
 ): Promise<ShopUser> {
   const raw = await api<any>(`/api/shopusers/${userId}`, {
     method: 'PUT',
@@ -723,7 +719,6 @@ export async function updateShopUser(
       phone: data.phone,
       role: data.role,
       title: data.title || null,
-      username: data.username || null,
     }),
   })
   return mapShopUser(raw)
